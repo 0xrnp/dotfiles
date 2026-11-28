@@ -368,3 +368,7 @@ run = 'move-node-to-workspace A'
 [[on-window-detected]]
 if.app-name-regex-substring = 'ladybird'
 run = 'move-node-to-workspace I'
+
+[[on-window-detected]]
+if.app-id = 'com.superlogical.rex'
+run = 'move-node-to-workspace P'
