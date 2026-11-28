@@ -12,6 +12,8 @@ test -x "$H/.cursor/hooks/gate-read.sh"
 test -r "$H/.cursor/hooks/strip-cursor-attribution.sh"
 test -x "$H/.cursor/hooks/verify-turn.sh"
 test -x "$H/ai-standards/verify-turn.py"
+test -x "$H/.local/bin/cursor-as"
+test -x "$H/.local/bin/cursor-delegate"
 test -r "$H/.agents/skills/using-skill-guide/SKILL.md"
 command -v jq >/dev/null
 
@@ -36,6 +38,7 @@ required_skills = {
     "blast-radius",
     "commit-authoring",
     "contract-design",
+    "cursor-delegate",
     "dart-flutter-engineering",
     "delivery-engineering",
     "go-engineering",
@@ -259,6 +262,10 @@ for product in ("claude", "codex"):
     for event in ("start", "stop"):
         assert module.verify_command(product, event) in commands, f"{product} verify hook missing; run install-agent-hooks.py"
     assert module.rtk_command(product) in commands, f"{product} rtk hook missing; run install-agent-hooks.py"
+    expected_delegate = product == "claude"
+    assert (module.DELEGATE_CONTEXT in commands) == expected_delegate, (
+        f"{product} cursor-delegate context hook mismatch; run install-agent-hooks.py"
+    )
 
 def hook_decision(name: str, payload: str) -> str:
     result = subprocess.run(
@@ -305,3 +312,4 @@ PY
 
 python3 -B "$H/ai-standards/hook-safety.test.py"
 python3 -B "$H/ai-standards/verify-turn.test.py"
+python3 -B "$H/ai-standards/cursor-delegate.test.py"

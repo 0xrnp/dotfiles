@@ -48,6 +48,7 @@ repository code remain authoritative.
 | Review someone else's Bitbucket PR (read-only) | `pr-review`; stack/domain skills as needed |
 | Review and post Bitbucket PR comments in one step | `pr-review-and-comment` |
 | Post finalized Bitbucket PR comments after discussion | `add-pr-comments` |
+| Delegate implementation to Cursor, or a session note says delegation is in auto mode | `cursor-delegate` |
 | Docs, skill text, or other user-facing prose | `unslop` |
 | Tests fail, builds break, or behavior is wrong | `systematic-debugging` |
 | About to claim done on non-trivial code | `verification-before-completion` then `self-review` |

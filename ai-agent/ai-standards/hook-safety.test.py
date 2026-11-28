@@ -1,6 +1,7 @@
 """Exercise hook decisions with inert payloads; never execute their commands."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -11,12 +12,40 @@ HOOKS = Path(__file__).resolve().parents[1] / ".cursor" / "hooks"
 
 
 class HookSafetyTests(unittest.TestCase):
-    def decision(self, hook, payload):
+    def decision(self, hook, payload, env=None):
         result = subprocess.run(
             [str(HOOKS / hook)], input=json.dumps(payload), text=True,
             capture_output=True, check=True,
+            env={k: v for k, v in {**os.environ, **(env or {})}.items() if v is not None},
         )
         return json.loads(result.stdout)["permission"]
+
+    def test_delegated_run_shell_decisions(self):
+        delegated = {"CURSOR_DELEGATE_RUN": "1"}
+        cases = {
+            "git status --short": "allow",
+            "git -C /tmp/example diff --stat": "allow",
+            "git log --oneline -5 && git show HEAD": "allow",
+            "npm test": "allow",
+            "git add -A": "deny",
+            "git add -A && git commit -m pilot": "deny",
+            "git -C /tmp/example commit -m example": "deny",
+            "git stash": "deny",
+            "git checkout -- src": "deny",
+            "git push origin HEAD": "deny",
+            "git status && git branch -D topic": "deny",
+            "gh pr view 1": "deny",
+            "bkt pr diff 1": "deny",
+        }
+        for command, expected in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self.decision("gate-shell.sh", {"command": command}, delegated), expected,
+                )
+        # Outside a delegated run, the normal rules still apply.
+        normal = {"CURSOR_DELEGATE_RUN": None}
+        self.assertEqual(self.decision("gate-shell.sh", {"command": "git add -A"}, normal), "allow")
+        self.assertEqual(self.decision("gate-shell.sh", {"command": "gh pr view 1"}, normal), "allow")
 
     def test_invalid_payloads_fail_closed(self):
         for hook in ("gate-shell.sh", "gate-mcp.sh", "gate-read.sh"):

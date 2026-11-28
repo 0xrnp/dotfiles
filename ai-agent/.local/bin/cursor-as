@@ -1,0 +1,31 @@
+#!/bin/bash
+# Run cursor-agent with the API key for a named account.
+# Keys live in ~/.config/cursor-keys/<name>.key (chmod 600), outside any repo.
+# No account name uses "default".
+set -euo pipefail
+
+keydir="$HOME/.config/cursor-keys"
+
+case "${1:-}" in
+  -h|--help)
+    echo "usage: cursor-as [account] [cursor-agent args...]   (no account = default)"
+    echo "       cursor-as --list"
+    exit 0 ;;
+  --list)
+    ls "$keydir" 2>/dev/null | sed -n 's/\.key$//p'
+    exit 0 ;;
+esac
+
+name="default"
+if [[ $# -gt 0 && "$1" != -* ]]; then
+  name="$1"; shift
+fi
+
+keyfile="$keydir/$name.key"
+if [[ ! -s "$keyfile" ]]; then
+  echo "cursor-as: no key for '$name' (expected $keyfile)" >&2
+  exit 1
+fi
+
+echo "Account: $name" >&2
+CURSOR_API_KEY="$(<"$keyfile")" exec cursor-agent "$@"

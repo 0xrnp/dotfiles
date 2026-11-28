@@ -5,7 +5,7 @@ set -eu
 input=$(cat || true)
 
 python3 - "$input" <<'PY'
-import json, re, sys
+import json, os, re, sys
 
 raw = sys.argv[1] if len(sys.argv) > 1 else ""
 try:
@@ -100,6 +100,19 @@ if re.search(r"(curl|wget|fetch)\b[^;&|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b", c):
     deny("Blocked: pipe remote download into a shell.")
 if re.search(r"(curl|wget|fetch)\b[^;&|\n]*\|\s*python(?:3)?\b", c):
     deny("Blocked: pipe remote download into python.")
+
+# --- Delegated runs (cursor-delegate): headless, so "ask" would not stop a
+# sandboxed command. Allow read-only git only; deny every forge CLI. ---
+if os.environ.get("CURSOR_DELEGATE_RUN") == "1":
+    read_only_git = {
+        "status", "diff", "log", "show", "blame", "ls-files", "ls-tree", "grep",
+        "rev-parse", "describe", "shortlog", "cat-file", "check-ignore", "merge-base",
+    }
+    for sub in re.findall(git + r"([A-Za-z][\w-]*)", c):
+        if sub not in read_only_git:
+            deny(f"Blocked: git {sub} is not allowed in a delegated run.")
+    if re.search(r"(?:^|[;&|(]\s*|\s)(?:gh|bkt)(?:\s|$)", c):
+        deny("Blocked: forge CLIs are not allowed in a delegated run.")
 
 # --- Ask: git writes (user must explicitly want commits/pushes) ---
 if re.search(git + r"commit\b", c):

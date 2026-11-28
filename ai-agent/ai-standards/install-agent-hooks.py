@@ -13,6 +13,8 @@ from typing import Any
 GATE = '$HOME/ai-standards/approval-gate.py'
 VERIFY = '$HOME/ai-standards/verify-turn.py'
 VERIFY_EVENTS = (("SessionStart", "start", 10), ("Stop", "stop", 480))
+DELEGATE = '$HOME/.local/bin/cursor-delegate'
+DELEGATE_CONTEXT = f'[ -x "{DELEGATE}" ] && "{DELEGATE}" hook-context || true'
 
 
 def command(product: str, event: str) -> str:
@@ -129,6 +131,8 @@ def reconcile(product: str, path: Path) -> bool:
     changed |= remove_hook(config, "UserPromptSubmit", command(product, "prompt"))
     changed |= remove_hook(config, "PreToolUse", command(product, "tool"))
     changed |= remove_hook(config, "Stop", command(product, "lock"))
+    if product == "claude":
+        changed |= ensure_hook(config, "SessionStart", DELEGATE_CONTEXT, 5)
     for event, verify_event, timeout in VERIFY_EVENTS:
         changed |= ensure_hook(config, event, verify_command(product, verify_event), timeout)
     changed |= ensure_hook(config, "PreToolUse", rtk_command(product), matcher="Bash")

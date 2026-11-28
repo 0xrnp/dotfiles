@@ -19,6 +19,8 @@ intended for the whole team.
 | `~/.claude/RTK.md` | Claude RTK awareness imported by `CLAUDE.md` |
 | `~/ai-standards/verify-turn.py` | Stop hook that runs existing static checks on files changed in a turn |
 | `~/.codex/AGENTS.md` | Codex pointer to the canonical policy |
+| `~/.local/bin/cursor-as` | Run the Cursor CLI with a named key from `~/.config/cursor-keys/` |
+| `~/.local/bin/cursor-delegate` | Optional Cursor delegation: modes, worktree, gate, apply (off by default) |
 
 Repository instructions override personal skills for architecture, commands,
 versions, and local conventions.

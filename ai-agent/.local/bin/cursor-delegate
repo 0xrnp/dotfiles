@@ -1,0 +1,802 @@
+#!/usr/bin/env python3
+"""Delegate a scoped coding task to the Cursor agent CLI, then gate and apply it.
+
+Cursor works in a throwaway worktree. Nothing reaches the original checkout
+until a gate check passes on the exact tree being applied.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+HOME = Path.home()
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "cursor-delegate"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "cursor-delegate"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+RUNS_DIR = STATE_DIR / "runs"
+LOG_FILE = STATE_DIR / "log.jsonl"
+LOCK_FILE = STATE_DIR / "run.lock"
+WORKTREES = HOME / "workspace" / "worktrees"
+
+MODES = ("off", "manual", "auto")
+DEFAULTS = {"mode": "off", "account": "default", "model": "composer-2.5"}
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+ACCOUNT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:=,\[\]-]*$")
+KEY_RE = re.compile(r"crsr_[A-Za-z0-9_-]+")
+
+EXIT_OK, EXIT_USAGE, EXIT_OFF, EXIT_CURSOR, EXIT_GATE = 0, 1, 2, 3, 4
+
+# Cursor can write anything in the worktree, including .gitattributes and the
+# .git pointer file. Harness git calls pin the git dir and refuse config-driven
+# helpers so they never run code Cursor planted.
+SAFE_GIT = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+PATCH_FLAGS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+               "--src-prefix=a/", "--dst-prefix=b/")
+
+HEADER = """You are running non-interactively as a delegated implementer. Nobody will answer questions.
+Rules for this run:
+- Do not ask questions, present a plan for approval, or wait for confirmation.
+- Edit only these paths: {allow}. If the task needs any other file, stop and say which file and why.
+- Do not run git commands that change state (add, commit, stash, checkout, reset, branch, push). They are blocked.
+- Do not add lint, type-checker or test suppressions, skip or delete tests, or change lint, type, test, build or dependency configuration.
+- If the code does not match the brief, or the brief is wrong or ambiguous, stop without guessing and report what you found.
+- You may run the repository's tests, linters and type checks. Network access is blocked.
+- Finish with: what you changed per file, the commands you ran with their results, anything you could not do, and anything in the brief you think is wrong.
+
+Brief:
+"""
+
+# Changes to these files alter how code is built, checked, or how agents behave.
+# They pass the gate only when the allow list names the exact path.
+SENSITIVE_NAMES = [
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+    "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb", ".npmrc", ".yarnrc*",
+    ".nvmrc", ".node-version", ".tool-versions", ".envrc",
+    "pubspec.yaml", "pubspec.lock", "analysis_options.yaml", "dart_test.yaml",
+    "build.gradle*", "settings.gradle*", "gradle.properties", "gradle-wrapper.properties",
+    "Podfile", "Podfile.lock", "*.podspec", "Info.plist", "AndroidManifest.xml",
+    "go.mod", "go.sum", "go.work", ".golangci.*",
+    "Cargo.toml", "Cargo.lock", "clippy.toml", "rustfmt.toml", ".rustfmt.toml",
+    "pyproject.toml", "poetry.lock", "uv.lock", "requirements*.txt", "Pipfile",
+    "Pipfile.lock", "setup.cfg", "setup.py", "tox.ini", ".flake8", "ruff.toml",
+    ".ruff.toml", "mypy.ini", ".pylintrc", "pytest.ini", "conftest.py",
+    "Gemfile", "Gemfile.lock",
+    "tsconfig*.json", "jsconfig*.json", ".eslintrc*", "eslint.config.*",
+    ".eslintignore", ".prettierrc*", "prettier.config.*", ".prettierignore",
+    "biome.json", "biome.jsonc", "jest.config.*", "vitest.config.*",
+    "vite.config.*", "karma.conf.*", "playwright.config.*", "babel.config.*",
+    ".babelrc*", "webpack.config.*", "angular.json", "nx.json", "turbo.json",
+    "Makefile", "Dockerfile", "docker-compose*.yml", "docker-compose*.yaml",
+    ".editorconfig", ".gitignore", ".gitattributes", ".gitmodules",
+    ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml",
+    "bitbucket-pipelines.yml", ".gitlab-ci.yml",
+    "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".cursorrules",
+]
+SENSITIVE_DIRS = (".github/", ".husky/", ".cursor/", ".claude/", ".agents/", ".vscode/")
+
+SUPPRESSION = re.compile(
+    r"@ts-(?:ignore|nocheck|expect-error)|eslint-disable|biome-ignore|prettier-ignore"
+    r"|istanbul ignore|c8 ignore|#\s*type:\s*ignore|#\s*noqa|pyright:\s*ignore"
+    r"|pylint:\s*disable|//\s*ignore:|ignore_for_file|#!?\[allow\(|//\s*nolint"
+    r"|@SuppressWarnings"
+)
+TEST_DISABLE = re.compile(
+    r"\b(?:it|test|describe|context|suite)\.(?:skip|only|todo)\b|\bx(?:it|test|describe)\s*\("
+    r"|\bf(?:it|describe)\s*\(|pytest\.mark\.(?:skip|xfail)|unittest\.skip|\bt\.Skip\w*\("
+    r"|\bskip:\s*(?:true|['\"])|@Disabled\b|@Ignore\b|#\[ignore\]"
+)
+TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|spec|integration_test)/|[._-](?:test|spec)\.[^/]+$"
+    r"|(?:^|/)test_[^/]+\.py$|_test\.(?:go|dart|py|rs)$"
+)
+
+
+class Failure(Exception):
+    def __init__(self, message: str, code: int = EXIT_USAGE):
+        super().__init__(message)
+        self.code = code
+
+
+def redact(text: str) -> str:
+    return KEY_RE.sub("crsr_<redacted>", text)
+
+
+def run_git(prefix: list[str], args: tuple[str, ...], env: dict[str, str] | None = None,
+            check: bool = True, input_bytes: bytes | None = None, cwd: str | None = None) -> bytes:
+    result = subprocess.run(["git", *prefix, *args], input=input_bytes, capture_output=True,
+                            env=env, check=False, cwd=cwd)
+    if check and result.returncode != 0:
+        raise Failure(f"git {' '.join(args[:2])} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def git(cwd: Path | str, *args: str, **kwargs: Any) -> str:
+    """Git in a checkout Rudra owns (the original repository)."""
+    return run_git(["-C", str(cwd)], args, **kwargs).decode(errors="replace")
+
+
+def wgit_bytes(run: dict[str, Any], *args: str, **kwargs: Any) -> bytes:
+    """Git in the delegate worktree, with the git dir pinned at prepare time."""
+    prefix = ["--git-dir", run["git_dir"], "--work-tree", run["worktree"], *SAFE_GIT]
+    env = {**os.environ, "GIT_LITERAL_PATHSPECS": "1", **(kwargs.pop("env", None) or {})}
+    return run_git(prefix, args, env=env, cwd=run["worktree"], **kwargs)
+
+
+def wgit(run: dict[str, Any], *args: str, **kwargs: Any) -> str:
+    return wgit_bytes(run, *args, **kwargs).decode(errors="replace")
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as handle:
+        json.dump(value, handle, indent=2)
+        handle.write("\n")
+    os.replace(handle.name, path)
+
+
+def load_config() -> dict[str, Any]:
+    try:
+        value = json.loads(CONFIG_FILE.read_text())
+    except (OSError, ValueError):
+        return dict(DEFAULTS)
+    if not isinstance(value, dict):
+        return dict(DEFAULTS)
+    config = {**DEFAULTS, **{k: v for k, v in value.items() if k in DEFAULTS and isinstance(v, str)}}
+    if config["mode"] not in MODES:
+        config["mode"] = "off"
+    return config
+
+
+def effective_mode(config: dict[str, Any]) -> tuple[str, str]:
+    if os.environ.get("CURSOR_DELEGATE", "").lower() == "off":
+        return "off", "CURSOR_DELEGATE=off"
+    return config["mode"], str(CONFIG_FILE)
+
+
+def require_on() -> dict[str, Any]:
+    config = load_config()
+    mode, source = effective_mode(config)
+    if mode == "off":
+        raise Failure(f"Cursor delegation is off ({source}). Rudra can run `cursor-delegate manual` to enable it.", EXIT_OFF)
+    return config
+
+
+def accounts() -> list[str]:
+    result = subprocess.run(["cursor-as", "--list"], capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise Failure("cursor-as --list failed; is cursor-as on PATH?")
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def check_account(name: str) -> str:
+    if not ACCOUNT_RE.match(name) or name not in accounts():
+        raise Failure(f"Unknown account '{name}'. Known: {', '.join(accounts()) or 'none'}")
+    return name
+
+
+def check_model(model: str) -> str:
+    if not MODEL_RE.match(model):
+        raise Failure(f"Invalid model id '{model}'. See `cursor-delegate models`.")
+    return model
+
+
+def check_name(name: str) -> str:
+    if not NAME_RE.match(name):
+        raise Failure("Run name must be lowercase letters, digits and hyphens.")
+    return name
+
+
+def run_file(name: str) -> Path:
+    return RUNS_DIR / f"{check_name(name)}.json"
+
+
+def load_run(name: str) -> dict[str, Any]:
+    path = run_file(name)
+    if not path.exists():
+        raise Failure(f"No delegated run named '{name}'. See `cursor-delegate list`.")
+    return json.loads(path.read_text())
+
+
+def save_run(run: dict[str, Any]) -> None:
+    write_json(run_file(run["name"]), run)
+
+
+def cursor_alive(pgid: int | None) -> bool:
+    if not pgid:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def ensure_not_running(run: dict[str, Any]) -> None:
+    pgid = run.get("cursor_pgid")
+    if not pgid:
+        return
+    if not cursor_alive(pgid):
+        run["cursor_pgid"] = None
+        save_run(run)
+        return
+    raise Failure(f"Cursor from an earlier run is still running (process group {pgid}). "
+                  f"Wait for it or stop it with `kill -TERM -{pgid}`.")
+
+
+def log_event(event: dict[str, Any]) -> None:
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with LOG_FILE.open("a") as handle:
+        handle.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **event}) + "\n")
+
+
+def snapshot(run: dict[str, Any]) -> str:
+    """Tree of the working directory (tracked and untracked, minus ignored), via a
+    private index so neither the worktree index nor Cursor's staging affect it."""
+    with tempfile.TemporaryDirectory(prefix="cursor-delegate-") as directory:
+        env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+        wgit(run, "read-tree", "HEAD", env=env)
+        wgit(run, "add", "-A", "--", ".", env=env)
+        return wgit(run, "write-tree", env=env).strip()
+
+
+def repo_state(run: dict[str, Any]) -> dict[str, str]:
+    """State shared with the original checkout that Cursor must not change."""
+    common = Path(run["common_dir"])
+    digest = hashlib.sha256()
+    for path in [common / "config", *sorted((common / "hooks").rglob("*"))]:
+        if path.is_file():
+            digest.update(str(path).encode() + b"\0" + path.read_bytes())
+    dotgit = Path(run["worktree"]) / ".git"
+    return {
+        "refs": run_git(["--git-dir", str(common), *SAFE_GIT],
+                        ("for-each-ref", "--format=%(refname) %(objectname)")).decode(),
+        "config_hooks": digest.hexdigest(),
+        "dotgit": hashlib.sha256(dotgit.read_bytes()).hexdigest() if dotgit.is_file() else "missing",
+    }
+
+
+def state_violations(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    violations = []
+    if before["refs"] != after["refs"]:
+        changed = sorted(set(before["refs"].splitlines()) ^ set(after["refs"].splitlines()))
+        names = sorted({line.split(" ", 1)[0] for line in changed})
+        violations.append(f"Shared git refs changed during the run: {', '.join(names[:5])}")
+    if before["config_hooks"] != after["config_hooks"]:
+        violations.append("The repository's git config or hooks changed during the run")
+    if before["dotgit"] != after["dotgit"]:
+        violations.append("The worktree's .git file was changed")
+    return violations
+
+
+def changed_files(run: dict[str, Any], base: str, tree: str) -> list[tuple[str, str]]:
+    out = wgit(run, "diff", "--name-status", "--no-renames", "-z", base, tree)
+    parts = [p for p in out.split("\0") if p]
+    return list(zip(parts[0::2], parts[1::2]))
+
+
+def file_changes(run: dict[str, Any], base: str, tree: str, path: str) -> tuple[list[tuple[int, str]], int]:
+    """Added lines (number, text) and the removed line count for one file. The
+    path comes from git, so diff headers never need parsing."""
+    out = wgit(run, "diff", "-U0", *PATCH_FLAGS, base, tree, "--", path)
+    added, removed, number, in_hunk = [], 0, 0, False
+    for line in out.splitlines():
+        if line.startswith("@@"):
+            match = re.search(r"\+(\d+)", line)
+            number, in_hunk = (int(match.group(1)) if match else 0), True
+        elif not in_hunk or line.startswith("\\"):
+            continue
+        elif line.startswith("+"):
+            added.append((number, line[1:]))
+            number += 1
+        elif line.startswith("-"):
+            removed += 1
+    return added, removed
+
+
+def allowed(path: str, patterns: list[str]) -> bool:
+    for pattern in patterns:
+        if pattern.endswith("/") and path.startswith(pattern):
+            return True
+        if fnmatch.fnmatchcase(path, pattern):
+            return True
+    return False
+
+
+def sensitive(path: str) -> bool:
+    base = path.rsplit("/", 1)[-1]
+    return any(f"/{d}" in f"/{path}" for d in SENSITIVE_DIRS) \
+        or any(fnmatch.fnmatchcase(base, pattern) for pattern in SENSITIVE_NAMES)
+
+
+def gate(run: dict[str, Any], tree: str) -> dict[str, Any]:
+    base, allow = run["baseline"], run["allow"]
+    violations, warnings = [], []
+    if wgit(run, "rev-parse", "HEAD").strip() != run["head"]:
+        violations.append("HEAD moved in the worktree (a commit, checkout or reset happened)")
+    staged = subprocess.run(["git", "--git-dir", run["git_dir"], "--work-tree", run["worktree"],
+                             *SAFE_GIT, "diff", "--cached", "--quiet", "--no-ext-diff"],
+                            capture_output=True, check=False)
+    if staged.returncode != 0:
+        violations.append("Files were staged in the worktree index")
+    files = changed_files(run, base, tree)
+    removed_in_tests = 0
+    for status, path in files:
+        is_test = bool(TEST_PATH.search(path))
+        if not allowed(path, allow):
+            violations.append(f"Outside the allow list: {path}")
+        elif sensitive(path) and path not in allow:
+            violations.append(f"Build, tooling or agent file changed without being named exactly: {path}")
+        if status == "D" and is_test and path not in allow:
+            violations.append(f"Test file deleted: {path}")
+        added, removed = file_changes(run, base, tree, path)
+        if is_test:
+            removed_in_tests += removed
+        for number, text in added:
+            if SUPPRESSION.search(text):
+                violations.append(f"Suppression added: {path}:{number}: {redact(text.strip())[:120]}")
+            if is_test and TEST_DISABLE.search(text):
+                violations.append(f"Test skipped or focused: {path}:{number}: {redact(text.strip())[:120]}")
+            if KEY_RE.search(text):
+                violations.append(f"Cursor API key written to {path}:{number}")
+    if removed_in_tests:
+        warnings.append(f"{removed_in_tests} line(s) removed from test files; check no assertion was weakened")
+    if not files:
+        warnings.append("No changes")
+    return {
+        "passed": not violations,
+        "tree": tree,
+        "changed": [f"{status} {path}" for status, path in files],
+        "violations": violations,
+        "warnings": warnings,
+    }
+
+
+@contextlib.contextmanager
+def run_lock():
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK_FILE.open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure("Another delegated run is in progress.") from None
+        yield
+
+
+def invoke_cursor(args: list[str], prompt: str, cwd: Path, timeout: int,
+                  on_start: Callable[[int], None]) -> dict[str, Any]:
+    env = {**os.environ, "CURSOR_DELEGATE_RUN": "1"}
+    started = time.monotonic()
+    process = subprocess.Popen(
+        [*args, prompt], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+    )
+
+    def stop_group() -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+
+    # Cursor runs in its own process group so a timeout can stop its tools too.
+    # That also means it would outlive this wrapper, so forward termination.
+    def on_signal(signum: int, _frame: Any) -> None:
+        stop_group()
+        raise SystemExit(128 + signum)
+
+    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        on_start(process.pid)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            stdout, stderr = "", ""
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, sig)
+                try:
+                    stdout, stderr = process.communicate(timeout=10)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    duration = round(time.monotonic() - started, 1)
+    result = None
+    for line in reversed(stdout.splitlines()):
+        with contextlib.suppress(ValueError):
+            value = json.loads(line)
+            if isinstance(value, dict) and value.get("type") == "result":
+                result = value
+                break
+    if timed_out:
+        status = "timeout"
+    elif process.returncode != 0 or result is None or result.get("is_error"):
+        status = "cursor_error"
+    else:
+        status = "ok"
+    message = result.get("result", "") if result else (stdout + "\n" + stderr).strip()
+    return {
+        "status": status,
+        "exit": process.returncode,
+        "duration_s": duration,
+        "session_id": result.get("session_id") if result else None,
+        "usage": result.get("usage") if result else None,
+        "message": redact(message)[-6000:],
+    }
+
+
+def cmd_status(_: argparse.Namespace) -> int:
+    config = load_config()
+    mode, source = effective_mode(config)
+    runs = sorted(p.stem for p in RUNS_DIR.glob("*.json")) if RUNS_DIR.exists() else []
+    print(f"mode: {mode} ({source})")
+    print(f"account: {config['account']}")
+    print(f"model: {config['model']}")
+    print(f"open runs: {', '.join(runs) or 'none'}")
+    return EXIT_OK
+
+
+def set_config(key: str, value: str) -> None:
+    config = load_config()
+    config[key] = value
+    write_json(CONFIG_FILE, config)
+
+
+def cmd_mode(args: argparse.Namespace) -> int:
+    # Turning delegation on is Rudra's decision, so it needs a real terminal.
+    # Agents run commands without one; turning it off is always allowed.
+    if args.command != "off" and not sys.stdin.isatty():
+        raise Failure("Turning delegation on must be done from your own terminal.")
+    set_config("mode", args.command)
+    print(f"mode: {args.command}")
+    if args.command != "off" and os.environ.get("CURSOR_DELEGATE", "").lower() == "off":
+        print("note: CURSOR_DELEGATE=off in this shell still forces off")
+    return EXIT_OK
+
+
+def cmd_account(args: argparse.Namespace) -> int:
+    if args.name:
+        set_config("account", check_account(args.name))
+    print(f"account: {load_config()['account']}")
+    return EXIT_OK
+
+
+def cmd_accounts(_: argparse.Namespace) -> int:
+    current = load_config()["account"]
+    for name in accounts():
+        print(f"{'*' if name == current else ' '} {name}")
+    return EXIT_OK
+
+
+def cmd_model(args: argparse.Namespace) -> int:
+    if args.id:
+        set_config("model", check_model(args.id))
+    print(f"model: {load_config()['model']}")
+    return EXIT_OK
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    account = check_account(args.account or load_config()["account"])
+    return subprocess.run(["cursor-as", account, "--list-models"], check=False).returncode
+
+
+def copy_wip(top: Path, run: dict[str, Any]) -> int:
+    """Copy (not move) uncommitted work so Cursor sees what Rudra sees."""
+    worktree = Path(run["worktree"])
+    patch = run_git(["-C", str(top)], ("diff", "--binary", *PATCH_FLAGS, "HEAD"))
+    if patch.strip():
+        wgit(run, "apply", "--binary", "--whitespace=nowarn", input_bytes=patch)
+    untracked = [p for p in git(top, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if p]
+    for rel in untracked:
+        source, target = top / rel, worktree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_symlink():
+            os.symlink(os.readlink(source), target)
+        elif source.is_file():
+            shutil.copy2(source, target)
+    return len([line for line in git(top, "diff", "--name-only", "HEAD").splitlines() if line]) + len(untracked)
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    require_on()
+    name = check_name(args.name)
+    if run_file(name).exists():
+        raise Failure(f"Run '{name}' already exists. Use another name or `cursor-delegate cleanup {name}`.")
+    top = Path(git(args.repo, "rev-parse", "--show-toplevel").strip())
+    if git(top, "ls-files", "-u").strip():
+        raise Failure("The checkout has unresolved merge conflicts.")
+    worktree = WORKTREES / top.name / f"delegate-{name}"
+    if worktree.exists():
+        raise Failure(f"{worktree} already exists.")
+    branch = f"delegate/{name}"
+    head = git(top, "rev-parse", "HEAD").strip()
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    git(top, "worktree", "add", "-q", "-b", branch, str(worktree), head)
+    try:
+        run = {
+            "name": name, "repo": str(top), "worktree": str(worktree), "branch": branch,
+            "head": head,
+            "git_dir": git(worktree, "rev-parse", "--absolute-git-dir").strip(),
+            "common_dir": str(Path(git(top, "rev-parse", "--path-format=absolute",
+                                       "--git-common-dir").strip())),
+            "baseline": None, "allow": [], "session_id": None, "cursor_pgid": None,
+            "attempts": 0, "last_check": None, "applied": False,
+        }
+        copied = copy_wip(top, run)
+    except (Failure, OSError) as error:
+        git(top, "worktree", "remove", "--force", str(worktree), check=False)
+        git(top, "branch", "-D", branch, check=False)
+        raise Failure(f"prepare failed and was rolled back: {error}") from None
+    save_run(run)
+    log_event({"event": "prepare", "name": name, "repo": top.name})
+    print(f"worktree: {worktree}")
+    print(f"copied uncommitted files: {copied}")
+    print("next: install dependencies there if checks need them, then `cursor-delegate run`")
+    return EXIT_OK
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    config = require_on()
+    run = load_run(args.name)
+    if run["applied"]:
+        raise Failure("This run was already applied. Start a new one.")
+    account = check_account(args.account or config["account"])
+    model = check_model(args.model or config["model"])
+    if args.allow:
+        run["allow"] = args.allow
+    if not run["allow"]:
+        raise Failure("Pass --allow with the paths Cursor may change.")
+    brief = Path(args.brief).read_text()
+    worktree = Path(run["worktree"])
+    with run_lock():
+        ensure_not_running(run)
+        if run["baseline"] is None:
+            run["baseline"] = snapshot(run)
+        save_run(run)
+        before = gate(run, snapshot(run))
+        if any(v.startswith(("HEAD moved", "Files were staged")) for v in before["violations"]):
+            raise Failure("The worktree HEAD or index changed before this run. Clean up and prepare again.")
+        state_before = repo_state(run)
+        command = ["cursor-as", account, "-p", "--trust", "--sandbox", "enabled",
+                   "--model", model, "--output-format", "json", "--workspace", str(worktree)]
+        if run["session_id"] and not args.fresh:
+            command += ["--resume", run["session_id"]]
+        prompt = HEADER.format(allow=", ".join(run["allow"])) + brief
+
+        def started(pid: int) -> None:
+            run["cursor_pgid"] = pid
+            save_run(run)
+
+        outcome = invoke_cursor(command, prompt, worktree, args.timeout, started)
+        run["cursor_pgid"] = None
+        check = gate(run, snapshot(run))
+        extra = state_violations(state_before, repo_state(run))
+        check["violations"] += extra
+        check["passed"] = not check["violations"]
+    run["attempts"] += 1
+    if outcome["session_id"]:
+        run["session_id"] = outcome["session_id"]
+    run["last_check"] = check if outcome["status"] == "ok" else None
+    save_run(run)
+    log_event({
+        "event": "run", "name": run["name"], "repo": Path(run["repo"]).name,
+        "account": account, "model": model, "attempt": run["attempts"],
+        "status": outcome["status"], "exit": outcome["exit"],
+        "duration_s": outcome["duration_s"], "usage": outcome["usage"],
+        "gate_passed": check["passed"], "violations": len(check["violations"]),
+        "changed": len(check["changed"]),
+    })
+    print(json.dumps({
+        "status": outcome["status"], "account": account, "model": model,
+        "attempt": run["attempts"], "session_id": outcome["session_id"],
+        "duration_s": outcome["duration_s"], "worktree": str(worktree),
+        "gate": check, "cursor_report": outcome["message"],
+    }, indent=2))
+    if outcome["status"] != "ok":
+        return EXIT_CURSOR
+    return EXIT_OK if check["passed"] else EXIT_GATE
+
+
+def started_run(name: str) -> dict[str, Any]:
+    run = load_run(name)
+    if run["baseline"] is None:
+        raise Failure("This run has not started yet.")
+    ensure_not_running(run)
+    return run
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    run = started_run(args.name)
+    check = gate(run, snapshot(run))
+    run["last_check"] = check
+    save_run(run)
+    print(json.dumps(check, indent=2))
+    return EXIT_OK if check["passed"] else EXIT_GATE
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    run = started_run(args.name)
+    extra = ["--stat"] if args.stat else []
+    sys.stdout.write(redact(wgit(run, "diff", *PATCH_FLAGS, *extra, run["baseline"], snapshot(run))))
+    return EXIT_OK
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    run = started_run(args.name)
+    if run["applied"]:
+        raise Failure("Already applied.")
+    check = run.get("last_check")
+    if not check or not check["passed"]:
+        raise Failure("The last gate check did not pass. Fix the worktree and run `cursor-delegate check`.", EXIT_GATE)
+    top = Path(run["repo"])
+    tree = snapshot(run)
+    if tree != check["tree"]:
+        raise Failure("The worktree changed after the last check. Run `cursor-delegate check` again.", EXIT_GATE)
+    if git(top, "rev-parse", "HEAD").strip() != run["head"]:
+        raise Failure("The original checkout's HEAD moved since prepare. Apply by hand or prepare again.")
+    patch = wgit_bytes(run, "diff", "--binary", *PATCH_FLAGS, run["baseline"], tree)
+    if not patch.strip():
+        raise Failure("Nothing to apply.")
+    probe = subprocess.run(["git", "-C", str(top), "apply", "--check", "--binary"],
+                           input=patch, capture_output=True, check=False)
+    if probe.returncode != 0:
+        raise Failure("The change no longer applies cleanly (files changed in the checkout meanwhile):\n"
+                      + probe.stderr.decode(errors="replace").strip())
+    git(top, "apply", "--binary", input_bytes=patch)
+    run["applied"] = True
+    save_run(run)
+    log_event({"event": "apply", "name": run["name"], "repo": top.name,
+               "attempts": run["attempts"], "changed": len(check["changed"])})
+    print(f"applied {len(check['changed'])} file change(s) to {top} as uncommitted edits")
+    return EXIT_OK
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    run = load_run(args.name)
+    ensure_not_running(run)
+    if not run["applied"] and not args.discard:
+        raise Failure("This run was not applied. Pass --discard to throw its changes away.")
+    worktree, top = Path(run["worktree"]), Path(run["repo"])
+    expected = WORKTREES / top.name / f"delegate-{run['name']}"
+    if worktree != expected or not run["branch"].startswith("delegate/"):
+        raise Failure("Run record does not point at a delegate worktree; refusing to remove it.")
+    if worktree.exists():
+        git(top, "worktree", "remove", "--force", str(worktree))
+    git(top, "worktree", "prune")
+    git(top, "branch", "-D", run["branch"], check=False)
+    with contextlib.suppress(OSError):
+        worktree.parent.rmdir()
+    run_file(run["name"]).unlink()
+    log_event({"event": "cleanup", "name": run["name"], "repo": top.name,
+               "outcome": "applied" if run["applied"] else "discarded", "attempts": run["attempts"]})
+    print(f"removed {worktree} and branch {run['branch']}")
+    return EXIT_OK
+
+
+def cmd_list(_: argparse.Namespace) -> int:
+    paths = sorted(RUNS_DIR.glob("*.json")) if RUNS_DIR.exists() else []
+    if not paths:
+        print("no open runs")
+    for path in paths:
+        run = json.loads(path.read_text())
+        check = run.get("last_check")
+        state = "applied" if run["applied"] else (
+            "running" if cursor_alive(run.get("cursor_pgid")) else
+            "not started" if run["baseline"] is None else
+            "gate passed" if check and check["passed"] else "needs attention")
+        print(f"{run['name']}: {state}, attempts {run['attempts']}, {run['worktree']}")
+    return EXIT_OK
+
+
+def cmd_stats(_: argparse.Namespace) -> int:
+    if not LOG_FILE.exists():
+        print("no runs logged")
+        return EXIT_OK
+    by_model: dict[str, dict[str, int]] = {}
+    outcomes = {"applied": 0, "discarded": 0}
+    for line in LOG_FILE.read_text().splitlines():
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if event.get("event") == "run":
+                row = by_model.setdefault(event["model"], {"runs": 0, "ok": 0, "gate": 0})
+                row["runs"] += 1
+                row["ok"] += event["status"] == "ok"
+                row["gate"] += event["status"] == "ok" and bool(event.get("gate_passed"))
+            elif event.get("event") == "cleanup":
+                outcomes[event["outcome"]] = outcomes.get(event["outcome"], 0) + 1
+    for model, row in sorted(by_model.items()):
+        print(f"{model}: {row['runs']} run(s), {row['ok']} finished, {row['gate']} passed the gate")
+    print(f"tasks: {outcomes['applied']} applied, {outcomes['discarded']} discarded")
+    return EXIT_OK
+
+
+def cmd_hook_context(_: argparse.Namespace) -> int:
+    with contextlib.suppress(Exception):
+        config = load_config()
+        mode, _ = effective_mode(config)
+        if mode == "manual":
+            print(f"Cursor delegation is on in manual mode (account {config['account']}, model "
+                  f"{config['model']}). Delegate only when Rudra asks; load the cursor-delegate skill first.")
+        elif mode == "auto":
+            print(f"Cursor delegation is on in auto mode (account {config['account']}, model "
+                  f"{config['model']}). Load the cursor-delegate skill and delegate implementation tasks that fit it.")
+    return EXIT_OK
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="cursor-delegate", description=__doc__.splitlines()[0])
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("status", help="show mode, account and model").set_defaults(fn=cmd_status)
+    for mode in MODES:
+        sub.add_parser(mode, help=f"set mode to {mode}").set_defaults(fn=cmd_mode)
+    a = sub.add_parser("account", help="show or set the cursor-as account")
+    a.add_argument("name", nargs="?")
+    a.set_defaults(fn=cmd_account)
+    sub.add_parser("accounts", help="list cursor-as accounts").set_defaults(fn=cmd_accounts)
+    m = sub.add_parser("model", help="show or set the default model (any Cursor model id)")
+    m.add_argument("id", nargs="?")
+    m.set_defaults(fn=cmd_model)
+    ms = sub.add_parser("models", help="list models available to an account")
+    ms.add_argument("--account")
+    ms.set_defaults(fn=cmd_models)
+    pr = sub.add_parser("prepare", help="create a delegate worktree from a checkout")
+    pr.add_argument("repo")
+    pr.add_argument("--name", required=True)
+    pr.set_defaults(fn=cmd_prepare)
+    r = sub.add_parser("run", help="run Cursor on a brief, then gate the result")
+    r.add_argument("name")
+    r.add_argument("--brief", required=True, help="file with the task brief")
+    r.add_argument("--allow", action="append", help="path, dir/ or glob Cursor may change (repeatable)")
+    r.add_argument("--model", help="override the default model for this run")
+    r.add_argument("--account", help="override the default account for this run")
+    r.add_argument("--timeout", type=int, default=1800, help="seconds (default 1800)")
+    r.add_argument("--fresh", action="store_true", help="start a new Cursor chat instead of resuming")
+    r.set_defaults(fn=cmd_run)
+    for name, fn, text in (("check", cmd_check, "re-run the gate on the worktree"),
+                           ("diff", cmd_diff, "show the change against the starting point")):
+        c = sub.add_parser(name, help=text)
+        c.add_argument("name")
+        if name == "diff":
+            c.add_argument("--stat", action="store_true")
+        c.set_defaults(fn=fn)
+    ap = sub.add_parser("apply", help="apply a checked change to the original checkout")
+    ap.add_argument("name")
+    ap.set_defaults(fn=cmd_apply)
+    cl = sub.add_parser("cleanup", help="remove the worktree and throwaway branch")
+    cl.add_argument("name")
+    cl.add_argument("--discard", action="store_true", help="allow removing an unapplied run")
+    cl.set_defaults(fn=cmd_cleanup)
+    sub.add_parser("list", help="list open runs").set_defaults(fn=cmd_list)
+    sub.add_parser("stats", help="summarize logged runs per model").set_defaults(fn=cmd_stats)
+    sub.add_parser("hook-context", help=argparse.SUPPRESS).set_defaults(fn=cmd_hook_context)
+    return p
+
+
+def main() -> int:
+    args = parser().parse_args()
+    try:
+        return args.fn(args)
+    except Failure as error:
+        print(f"cursor-delegate: {error}", file=sys.stderr)
+        return error.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
