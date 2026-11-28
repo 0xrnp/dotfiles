@@ -2,6 +2,8 @@ services:
   mongodb:
     image: mongo:8.2.5
     restart: always
+    # Single-node replica set: enables transactions (local ops scripts need them)
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "27017:27017"
     volumes:
