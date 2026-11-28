@@ -40,6 +40,7 @@ alias ga="git add -p"
 alias gcoall="git checkout -- ."
 alias gr="git remote"
 alias gre="git reset"
+alias gif="git fetch"
 alias gwl="git worktree list"
 alias gwa="git worktree add"
 alias gwr="git worktree remove"
@@ -166,3 +167,32 @@ export AWS_PROFILE=homes-developer-737866084260
 
 # Homes workspace: new app, backend and old app in one Zed window
 alias homes-ws="zed ~/workspace/homes-ecosystem ~/workspace/homes/homes-api-app ~/workspace/homes/resident-mobile-app"
+
+# Added by Antigravity CLI installer
+export PATH="/Users/rudranarayan/.local/bin:$PATH"
+export PATH=$PATH:$HOME/.maestro/bin
+
+# Added by Kiri: its docker and kiri commands (kiri setup --uninstall removes this)
+case ":$PATH:" in *":$HOME/.kiri/bin:"*) ;; *) export PATH="$PATH:$HOME/.kiri/bin" ;; esac
+
+# md: open markdown in Obsidian when it lives in the vault (or a linked Repos/ docs folder), else in Zed.
+md() {
+  local vault="$HOME/Obsidian" f rel l t
+  if (( $# == 0 )); then open "obsidian://open?vault=Obsidian&file=Home"; return; fi
+  for f in "$@"; do
+    f=${f:A}; rel=""
+    if [[ $f == $vault/* ]]; then
+      rel=${f#$vault/}
+    else
+      for l in $vault/Repos/*(N@); do
+        t=${l:A}
+        if [[ $f == $t || $f == $t/* ]]; then rel="Repos/${l:t}${f#$t}"; break; fi
+      done
+    fi
+    if [[ -n $rel ]]; then
+      open "obsidian://open?vault=Obsidian&file=$(python3 -c 'import sys,urllib.parse as u;print(u.quote(sys.argv[1]))' "$rel")"
+    else
+      zed "$f"
+    fi
+  done
+}
