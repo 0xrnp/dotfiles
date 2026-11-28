@@ -46,7 +46,10 @@ SOS, CallKit, payments, Razorpay, Shorebird, live operations.
    CI and agent files must be named exactly. Run it in the background with a
    long timeout; do not edit the worktree while it runs.
 5. Read the JSON. Exit 3: Cursor failed or timed out; report `cursor_report`.
-   Exit 4: gate violations; treat them as a failed attempt.
+   Exit 4: gate violations; treat them as a failed attempt. Shared git state
+   violations (refs, config, hooks) stay on the run until Rudra clears them
+   with `check --accept-state` in his terminal; show them to him and never
+   try to clear them yourself.
 6. Review `cursor-delegate diff <name>` fully. Run the repository's real checks
    in the worktree yourself. Cursor's own claims about tests do not count.
 7. Retry at most twice with `run <name> --brief <findings file>` (it resumes

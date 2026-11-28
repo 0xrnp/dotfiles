@@ -63,9 +63,41 @@ FAKE_CURSOR_AS = textwrap.dedent("""\
         append("token = 'crsr_abcdef0123456789'\\n")
     if action == "lockfile":
         (ws / "src" / "package.json").write_text("{}\\n")
+    common = pathlib.Path(subprocess.run(
+        ["git", "-C", str(ws), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True, check=True).stdout.strip())
     if action == "dotgit":
         append("cursor line\\n")
         (ws / ".git").write_text("gitdir: /tmp/elsewhere\\n")
+    if action == "cr":
+        append("x = 1;\\r// eslint-disable-next-line\\n")
+    if action == "ls2028":
+        append("x = 1;\\u2028// @ts-ignore\\n")
+    if action == "binary":
+        (ws / "src" / "blob.bin").write_bytes(b"\\0\\0// eslint-disable-next-line\\n")
+    if action == "attributes":
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "attributes").write_text("* -diff\\n")
+        append("// eslint-disable-next-line\\n")
+    if action in ("hook", "hook_error"):
+        append("cursor line\\n")
+        hook = common / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\\n")
+        hook.chmod(0o755)
+        if action == "hook_error":
+            print("Error: something failed")
+            sys.exit(1)
+    if action == "fetch":
+        append("cursor line\\n")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+    if action == "symlink":
+        os.symlink("../.claude/settings.json", ws / "src" / "link")
+    if action == "orphan":
+        append("cursor line\\n")
+        child = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pathlib.Path(os.environ["FAKE_PID"]).write_text(str(child.pid))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                       "result": "done", "session_id": "sess-1", "usage": {"inputTokens": 1}}))
 """)
@@ -204,13 +236,19 @@ class CursorDelegateTests(unittest.TestCase):
             "commit": "HEAD moved",
             "stage": "Files were staged",
             "stash": "Shared git refs changed during the run: refs/stash",
-            "dotgit": "The worktree's .git file was changed",
+            "dotgit": "The worktree's .git file or its gitdir/commondir pointers were changed",
             "suppress": "Suppression added: src/app.txt:2",
             "plusplus": "Suppression added: src/app.txt:3",
             "unicode": "Suppression added: src/café.txt:1",
             "skip": "Test skipped or focused: src/app.test.js:1",
             "key": "Cursor API key written to src/app.txt:2",
             "lockfile": "named exactly: src/package.json",
+            "cr": "Suppression added: src/app.txt:2",
+            "ls2028": "Suppression added: src/app.txt:2",
+            "binary": "Suppression added: src/blob.bin:1",
+            "attributes": "git config, hooks or info files changed",
+            "hook": "git config, hooks or info files changed",
+            "symlink": "Symlink or submodule link added without being named exactly: src/link",
         }
         for index, (action, expected) in enumerate(cases.items()):
             with self.subTest(action=action):
@@ -220,6 +258,45 @@ class CursorDelegateTests(unittest.TestCase):
                 self.assertNotIn("crsr_abcdef", result.stdout)
                 self.assertNotIn("crsr_abcdef", self.cd("diff", f"t{index}").stdout)
                 self.assertEqual(self.cd("apply", f"t{index}").returncode, 4)
+
+    def test_state_violations_survive_check_and_errors(self):
+        for name, action, code in (("t-hook", "hook", 4), ("t-err", "hook_error", 3)):
+            with self.subTest(action=action):
+                hook = self.repo / ".git" / "hooks" / "pre-commit"
+                hook.unlink(missing_ok=True)
+                self.assertEqual(self.start(name=name, FAKE_ACTION=action).returncode, code)
+                check = self.cd("check", name)
+                self.assertEqual(check.returncode, 4)
+                self.assertIn("hooks or info files changed", check.stdout)
+                self.assertEqual(self.cd("apply", name).returncode, 4)
+                accept = self.cd("check", name, "--accept-state")
+                self.assertEqual(accept.returncode, 1)
+                self.assertIn("your own terminal", accept.stderr)
+
+    def test_remote_fetch_during_run_is_not_a_violation(self):
+        result = self.start(FAKE_ACTION="fetch")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_background_tool_is_stopped_after_cursor_exits(self):
+        self.assertEqual(self.start(FAKE_ACTION="orphan").returncode, 0)
+        child = int((self.home / "fake.pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    def test_stale_process_group_is_ignored(self):
+        self.start()
+        unrelated = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            record = self.home / ".local" / "state" / "cursor-delegate" / "runs" / "task.json"
+            run = json.loads(record.read_text())
+            run["cursor_pgid"] = unrelated.pid
+            record.write_text(json.dumps(run))
+            self.assertEqual(self.cd("check", "task").returncode, 0)
+            self.assertIsNone(json.loads(record.read_text())["cursor_pgid"])
+            self.assertIsNone(unrelated.poll())
+        finally:
+            unrelated.kill()
+            unrelated.wait()
 
     def test_cursor_error_is_reported_without_key(self):
         result = self.start(FAKE_ACTION="error")

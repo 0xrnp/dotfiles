@@ -132,9 +132,11 @@ def git(cwd: Path | str, *args: str, **kwargs: Any) -> str:
 
 
 def wgit_bytes(run: dict[str, Any], *args: str, **kwargs: Any) -> bytes:
-    """Git in the delegate worktree, with the git dir pinned at prepare time."""
+    """Git in the delegate worktree, with the git and common dirs pinned at prepare
+    time (Cursor can write the worktree's .git file and its commondir file)."""
     prefix = ["--git-dir", run["git_dir"], "--work-tree", run["worktree"], *SAFE_GIT]
-    env = {**os.environ, "GIT_LITERAL_PATHSPECS": "1", **(kwargs.pop("env", None) or {})}
+    env = {**os.environ, "GIT_LITERAL_PATHSPECS": "1", "GIT_COMMON_DIR": run["common_dir"],
+           **(kwargs.pop("env", None) or {})}
     return run_git(prefix, args, env=env, cwd=run["worktree"], **kwargs)
 
 
@@ -217,14 +219,35 @@ def save_run(run: dict[str, Any]) -> None:
     write_json(run_file(run["name"]), run)
 
 
-def cursor_alive(pgid: int | None) -> bool:
-    if not pgid:
-        return False
+def group_alive(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
     except (ProcessLookupError, PermissionError):
         return False
     return True
+
+
+def cursor_alive(pgid: int | None) -> bool:
+    """A recorded group counts only while it still runs Cursor, since the number
+    can be reused after the wrapper was killed without cleaning up."""
+    if not pgid or not group_alive(pgid):
+        return False
+    probe = subprocess.run(["pgrep", "-g", str(pgid), "-f", "cursor"], capture_output=True, check=False)
+    return probe.returncode == 0
+
+
+def terminate_group(pgid: int) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, sig)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            # Reap the leader if it is our child, or its zombie keeps the group alive.
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(-pgid, os.WNOHANG)
+            if not group_alive(pgid):
+                return
+            time.sleep(0.1)
 
 
 def ensure_not_running(run: dict[str, Any]) -> None:
@@ -255,47 +278,70 @@ def snapshot(run: dict[str, Any]) -> str:
         return wgit(run, "write-tree", env=env).strip()
 
 
+STATE_HINT = (" If you did this yourself during the run (a commit, git config), review it, "
+              "then run `cursor-delegate check <name> --accept-state` from your terminal.")
+
+
+def hash_files(digest: Any, paths: list[Path]) -> None:
+    for path in paths:
+        if path.is_file() or path.is_symlink():
+            info = path.lstat()
+            content = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+            digest.update(f"{path}\0{info.st_mode:o}\0".encode() + content)
+
+
 def repo_state(run: dict[str, Any]) -> dict[str, str]:
-    """State shared with the original checkout that Cursor must not change."""
-    common = Path(run["common_dir"])
-    digest = hashlib.sha256()
-    for path in [common / "config", *sorted((common / "hooks").rglob("*"))]:
-        if path.is_file():
-            digest.update(str(path).encode() + b"\0" + path.read_bytes())
-    dotgit = Path(run["worktree"]) / ".git"
+    """State shared with the original checkout that Cursor must not change.
+    Remote-tracking refs are left out so a background fetch is not a violation."""
+    common, private = Path(run["common_dir"]), Path(run["git_dir"])
+    config_hooks = hashlib.sha256()
+    hash_files(config_hooks, [common / "config", common / "commondir",
+                              *sorted((common / "hooks").rglob("*")),
+                              *sorted((common / "info").rglob("*"))])
+    pointers = hashlib.sha256()
+    hash_files(pointers, [Path(run["worktree"]) / ".git", private / "commondir", private / "gitdir"])
+    refs = run_git(["--git-dir", str(common), *SAFE_GIT],
+                   ("for-each-ref", "--format=%(refname) %(objectname)")).decode()
     return {
-        "refs": run_git(["--git-dir", str(common), *SAFE_GIT],
-                        ("for-each-ref", "--format=%(refname) %(objectname)")).decode(),
-        "config_hooks": digest.hexdigest(),
-        "dotgit": hashlib.sha256(dotgit.read_bytes()).hexdigest() if dotgit.is_file() else "missing",
+        "refs": "\n".join(line for line in refs.split("\n") if line and not line.startswith("refs/remotes/")),
+        "config_hooks": config_hooks.hexdigest(),
+        "pointers": pointers.hexdigest(),
     }
 
 
 def state_violations(before: dict[str, str], after: dict[str, str]) -> list[str]:
     violations = []
     if before["refs"] != after["refs"]:
-        changed = sorted(set(before["refs"].splitlines()) ^ set(after["refs"].splitlines()))
-        names = sorted({line.split(" ", 1)[0] for line in changed})
-        violations.append(f"Shared git refs changed during the run: {', '.join(names[:5])}")
+        changed = set(before["refs"].split("\n")) ^ set(after["refs"].split("\n"))
+        names = sorted({line.split(" ", 1)[0] for line in changed if line})
+        violations.append(f"Shared git refs changed during the run: {', '.join(names[:5])}.{STATE_HINT}")
     if before["config_hooks"] != after["config_hooks"]:
-        violations.append("The repository's git config or hooks changed during the run")
-    if before["dotgit"] != after["dotgit"]:
-        violations.append("The worktree's .git file was changed")
+        violations.append(f"The repository's git config, hooks or info files changed during the run.{STATE_HINT}")
+    if before["pointers"] != after["pointers"]:
+        violations.append("The worktree's .git file or its gitdir/commondir pointers were changed")
     return violations
 
 
-def changed_files(run: dict[str, Any], base: str, tree: str) -> list[tuple[str, str]]:
-    out = wgit(run, "diff", "--name-status", "--no-renames", "-z", base, tree)
-    parts = [p for p in out.split("\0") if p]
-    return list(zip(parts[0::2], parts[1::2]))
+def changed_files(run: dict[str, Any], base: str, tree: str) -> list[tuple[str, str, str]]:
+    """(status, path, new mode) for each changed path."""
+    out = wgit(run, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, tree)
+    parts = out.split("\0")
+    files = []
+    for meta, path in zip(parts[0::2], parts[1::2]):
+        if meta.startswith(":"):
+            fields = meta[1:].split()
+            files.append((fields[4], path, fields[1]))
+    return files
 
 
 def file_changes(run: dict[str, Any], base: str, tree: str, path: str) -> tuple[list[tuple[int, str]], int]:
     """Added lines (number, text) and the removed line count for one file. The
-    path comes from git, so diff headers never need parsing."""
-    out = wgit(run, "diff", "-U0", *PATCH_FLAGS, base, tree, "--", path)
+    path comes from git, so diff headers never need parsing. --text keeps binary
+    or `-diff` files from hiding their content, and only "\\n" ends a diff line
+    (a lone CR or U+2028 inside a line is content)."""
+    out = wgit(run, "diff", "-U0", "--text", *PATCH_FLAGS, base, tree, "--", path)
     added, removed, number, in_hunk = [], 0, 0, False
-    for line in out.splitlines():
+    for line in out.split("\n"):
         if line.startswith("@@"):
             match = re.search(r"\+(\d+)", line)
             number, in_hunk = (int(match.group(1)) if match else 0), True
@@ -326,22 +372,24 @@ def sensitive(path: str) -> bool:
 
 def gate(run: dict[str, Any], tree: str) -> dict[str, Any]:
     base, allow = run["baseline"], run["allow"]
-    violations, warnings = [], []
+    violations = list(run.get("state_violations") or [])
+    warnings = []
     if wgit(run, "rev-parse", "HEAD").strip() != run["head"]:
         violations.append("HEAD moved in the worktree (a commit, checkout or reset happened)")
-    staged = subprocess.run(["git", "--git-dir", run["git_dir"], "--work-tree", run["worktree"],
-                             *SAFE_GIT, "diff", "--cached", "--quiet", "--no-ext-diff"],
-                            capture_output=True, check=False)
-    if staged.returncode != 0:
+    try:
+        wgit_bytes(run, "diff", "--cached", "--quiet", "--no-ext-diff")
+    except Failure:
         violations.append("Files were staged in the worktree index")
     files = changed_files(run, base, tree)
     removed_in_tests = 0
-    for status, path in files:
+    for status, path, mode in files:
         is_test = bool(TEST_PATH.search(path))
         if not allowed(path, allow):
             violations.append(f"Outside the allow list: {path}")
         elif sensitive(path) and path not in allow:
             violations.append(f"Build, tooling or agent file changed without being named exactly: {path}")
+        if mode in ("120000", "160000") and path not in allow:
+            violations.append(f"Symlink or submodule link added without being named exactly: {path}")
         if status == "D" and is_test and path not in allow:
             violations.append(f"Test file deleted: {path}")
         added, removed = file_changes(run, base, tree, path)
@@ -361,7 +409,7 @@ def gate(run: dict[str, Any], tree: str) -> dict[str, Any]:
     return {
         "passed": not violations,
         "tree": tree,
-        "changed": [f"{status} {path}" for status, path in files],
+        "changed": [f"{status} {path}" for status, path, _ in files],
         "violations": violations,
         "warnings": warnings,
     }
@@ -382,38 +430,43 @@ def invoke_cursor(args: list[str], prompt: str, cwd: Path, timeout: int,
                   on_start: Callable[[int], None]) -> dict[str, Any]:
     env = {**os.environ, "CURSOR_DELEGATE_RUN": "1"}
     started = time.monotonic()
-    process = subprocess.Popen(
-        [*args, prompt], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-    )
-
-    def stop_group() -> None:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
+    group: dict[str, int] = {}
 
     # Cursor runs in its own process group so a timeout can stop its tools too.
-    # That also means it would outlive this wrapper, so forward termination.
+    # That also means it would outlive this wrapper, so forward termination, and
+    # hold signals until the group is recorded so none slips in between.
     def on_signal(signum: int, _frame: Any) -> None:
-        stop_group()
+        if "pgid" in group:
+            terminate_group(group["pgid"])
         raise SystemExit(128 + signum)
 
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    previous = {sig: signal.signal(sig, on_signal) for sig in signals}
+    signal.pthread_sigmask(signal.SIG_BLOCK, signals)
     try:
-        on_start(process.pid)
+        try:
+            process = subprocess.Popen(
+                [*args, prompt], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+                preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, signals),
+            )
+            group["pgid"] = process.pid
+            on_start(process.pid)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
         try:
             stdout, stderr = process.communicate(timeout=timeout)
             timed_out = False
         except subprocess.TimeoutExpired:
             timed_out = True
+            terminate_group(process.pid)
             stdout, stderr = "", ""
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, sig)
-                try:
-                    stdout, stderr = process.communicate(timeout=10)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            with contextlib.suppress(subprocess.TimeoutExpired, ValueError, OSError):
+                stdout, stderr = process.communicate(timeout=5)
+        # A tool Cursor started in the background may outlive Cursor itself.
+        if "pgid" in group:
+            terminate_group(group["pgid"])
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -540,11 +593,15 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             "attempts": 0, "last_check": None, "applied": False,
         }
         copied = copy_wip(top, run)
-    except (Failure, OSError) as error:
+        save_run(run)
+    except BaseException as error:
         git(top, "worktree", "remove", "--force", str(worktree), check=False)
         git(top, "branch", "-D", branch, check=False)
-        raise Failure(f"prepare failed and was rolled back: {error}") from None
-    save_run(run)
+        with contextlib.suppress(OSError):
+            worktree.parent.rmdir()
+        if isinstance(error, (Failure, OSError)):
+            raise Failure(f"prepare failed and was rolled back: {error}") from None
+        raise
     log_event({"event": "prepare", "name": name, "repo": top.name})
     print(f"worktree: {worktree}")
     print(f"copied uncommitted files: {copied}")
@@ -584,12 +641,18 @@ def cmd_run(args: argparse.Namespace) -> int:
             run["cursor_pgid"] = pid
             save_run(run)
 
-        outcome = invoke_cursor(command, prompt, worktree, args.timeout, started)
-        run["cursor_pgid"] = None
+        try:
+            outcome = invoke_cursor(command, prompt, worktree, args.timeout, started)
+        finally:
+            # invoke_cursor has stopped the whole group by now, even when exiting
+            # on a signal. Read shared state before any further worktree git call,
+            # and keep violations on the run so a later check cannot drop them.
+            run["cursor_pgid"] = None
+            changed_state = state_violations(state_before, repo_state(run))
+            if changed_state:
+                run["state_violations"] = sorted(set(run.get("state_violations") or []) | set(changed_state))
+            save_run(run)
         check = gate(run, snapshot(run))
-        extra = state_violations(state_before, repo_state(run))
-        check["violations"] += extra
-        check["passed"] = not check["violations"]
     run["attempts"] += 1
     if outcome["session_id"]:
         run["session_id"] = outcome["session_id"]
@@ -624,6 +687,10 @@ def started_run(name: str) -> dict[str, Any]:
 
 def cmd_check(args: argparse.Namespace) -> int:
     run = started_run(args.name)
+    if args.accept_state:
+        if not sys.stdin.isatty():
+            raise Failure("Accepting shared git state changes must be done from your own terminal.")
+        run["state_violations"] = []
     check = gate(run, snapshot(run))
     run["last_check"] = check
     save_run(run)
@@ -775,6 +842,9 @@ def parser() -> argparse.ArgumentParser:
         c.add_argument("name")
         if name == "diff":
             c.add_argument("--stat", action="store_true")
+        else:
+            c.add_argument("--accept-state", action="store_true",
+                           help="clear shared git state violations you caused yourself (terminal only)")
         c.set_defaults(fn=fn)
     ap = sub.add_parser("apply", help="apply a checked change to the original checkout")
     ap.add_argument("name")
