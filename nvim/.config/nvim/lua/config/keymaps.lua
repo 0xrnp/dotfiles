@@ -63,6 +63,10 @@ end, { desc = "Review changes (single diff)" })
 
 require("config.projects").setup()
 
+vim.keymap.set("n", "<leader>fo", function()
+  require("config.obsidian").open()
+end, { desc = "Open in Obsidian" })
+
 vim.keymap.set("n", "<leader>un", function()
   Snacks.notifier.show_history()
 end, { desc = "Notification History" })
