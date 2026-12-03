@@ -172,8 +172,9 @@ alias homes-ws="zed ~/workspace/homes-ecosystem ~/workspace/homes/homes-api-app 
 export PATH="/Users/rudranarayan/.local/bin:$PATH"
 export PATH=$PATH:$HOME/.maestro/bin
 
-# Added by Kiri: its docker and kiri commands (kiri setup --uninstall removes this)
-case ":$PATH:" in *":$HOME/.kiri/bin:"*) ;; *) export PATH="$PATH:$HOME/.kiri/bin" ;; esac
+
+# Named Claude Code accounts: claude <profile>, claude-profile add|list|key|rm
+source "$HOME/dotfiles/zsh/claude-profiles.zsh"
 
 # md: open markdown in Obsidian when it lives in the vault (or a linked Repos/ docs folder), else in Zed.
 md() {
