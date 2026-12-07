@@ -19,8 +19,11 @@ intended for the whole team.
 | `~/.claude/RTK.md` | Claude RTK awareness imported by `CLAUDE.md` |
 | `~/ai-standards/verify-turn.py` | Stop hook that runs existing static checks on files changed in a turn |
 | `~/.codex/AGENTS.md` | Codex pointer to the canonical policy |
+| `~/.grok/AGENTS.md` | Grok Build global rules, linked to the canonical policy |
 | `~/.local/bin/cursor-as` | Run the Cursor CLI with a named key from `~/.config/cursor-keys/` |
-| `~/.local/bin/cursor-delegate` | Optional Cursor delegation: modes, worktree, gate, apply (off by default) |
+| `~/.local/bin/grok-as` | Run Grok Build with a named Cursor key from `~/.config/cursor-keys/` |
+| `~/.local/bin/cursor-delegate` | Optional delegation to Grok Build through `grok-as`: modes, worktree, gate, apply (off by default) |
+| `~/.grok/hooks/delegate-gate.*` | Grok hook that applies `gate-shell.sh` inside delegated runs (copied from `grok/`, since Grok's sandbox refuses symlinked hooks) |
 
 Repository instructions override personal skills for architecture, commands,
 versions, and local conventions.
@@ -36,7 +39,11 @@ and `jq`, then run:
 
 The bootstrap:
 
-1. Restows `ai-agent` and `codex`.
+1. Restows `ai-agent`, `codex`, and `grok`, then copies `grok/delegate-gate.*`
+   into `~/.grok/hooks` and, when `~/.grok/sandbox.toml` is empty, installs
+   `grok/sandbox.toml`. Grok's sandbox refuses symlinked hooks, so edits under
+   `grok/` take effect only after `bootstrap.sh` runs again; `check.sh` reports
+   drift.
 2. Removes only the legacy personal plan-gate hooks from Claude and Codex and
    appends the `verify-turn.py` session-start and stop hooks plus the RTK
    rewrite hooks, without replacing Orca, Superset, Herdr, marketplace, or

@@ -13,7 +13,13 @@ test -r "$H/.cursor/hooks/strip-cursor-attribution.sh"
 test -x "$H/.cursor/hooks/verify-turn.sh"
 test -x "$H/ai-standards/verify-turn.py"
 test -x "$H/.local/bin/cursor-as"
+test -x "$H/.local/bin/grok-as"
 test -x "$H/.local/bin/cursor-delegate"
+for f in delegate-gate.json delegate-gate.sh; do
+  { test ! -L "$H/.grok/hooks/$f" && cmp -s "$H/ai-standards/grok/$f" "$H/.grok/hooks/$f"; } \
+    || { echo "~/.grok/hooks/$f is missing, a symlink or stale; run bootstrap.sh" >&2; exit 1; }
+done
+test -x "$H/.grok/hooks/delegate-gate.sh"
 test -r "$H/.agents/skills/using-skill-guide/SKILL.md"
 command -v jq >/dev/null
 
@@ -78,8 +84,24 @@ required_skills = {
 canonical = (standards / "AGENTS.md").resolve()
 for target in (
     home / ".codex" / "AGENTS.md",
+    home / ".grok" / "AGENTS.md",
 ):
     assert target.resolve() == canonical, f"wrong canonical policy: {target}"
+
+import tomllib
+
+grok_source = standards / "grok"
+gate_config = json.loads((grok_source / "delegate-gate.json").read_text())
+(gate_group,) = gate_config["hooks"]["PreToolUse"]
+assert gate_group["matcher"] == "Shell", "delegate-gate must match Grok's shell tool"
+assert gate_group["hooks"][0]["failClosed"] is True, "delegate-gate must fail closed"
+profile = tomllib.loads((grok_source / "sandbox.toml").read_text())["profiles"]["cursor-delegate"]
+live_sandbox = home / ".grok" / "sandbox.toml"
+live = tomllib.loads(live_sandbox.read_text()) if live_sandbox.exists() else {}
+assert live.get("profiles", {}).get("cursor-delegate") == profile, (
+    "~/.grok/sandbox.toml lacks the current cursor-delegate profile; copy it from "
+    "ai-standards/grok/sandbox.toml"
+)
 
 core = canonical.read_text()
 for required in (

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Delegate a scoped coding task to the Cursor agent CLI, then gate and apply it.
+"""Delegate a scoped coding task to the Grok Build CLI, then gate and apply it.
 
-Cursor works in a throwaway worktree. Nothing reaches the original checkout
+Grok (formerly the Cursor CLI) works in a throwaway worktree. Nothing reaches the original checkout
 until a gate check passes on the exact tree being applied.
 """
 
@@ -56,7 +56,7 @@ Rules for this run:
 - Do not run git commands that change state (add, commit, stash, checkout, reset, branch, push). They are blocked.
 - Do not add lint, type-checker or test suppressions, skip or delete tests, or change lint, type, test, build or dependency configuration.
 - If the code does not match the brief, or the brief is wrong or ambiguous, stop without guessing and report what you found.
-- You may run the repository's tests, linters and type checks. Network access is blocked.
+- You may run the repository's tests, linters and type checks. Do not use the network: no installs, downloads or web requests.
 - Finish with: what you changed per file, the commands you ran with their results, anything you could not do, and anything in the brief you think is wrong.
 
 Brief:
@@ -180,9 +180,9 @@ def require_on() -> dict[str, Any]:
 
 
 def accounts() -> list[str]:
-    result = subprocess.run(["cursor-as", "--list"], capture_output=True, text=True, check=False)
+    result = subprocess.run(["grok-as", "--list"], capture_output=True, text=True, check=False)
     if result.returncode != 0:
-        raise Failure("cursor-as --list failed; is cursor-as on PATH?")
+        raise Failure("grok-as --list failed; is grok-as on PATH?")
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
@@ -228,19 +228,21 @@ def group_alive(pgid: int) -> bool:
 
 
 def cursor_alive(pgid: int | None) -> bool:
-    """A recorded group counts only while it still runs Cursor, since the number
+    """A recorded group counts only while it still runs Grok, since the number
     can be reused after the wrapper was killed without cleaning up."""
     if not pgid or not group_alive(pgid):
         return False
-    probe = subprocess.run(["pgrep", "-g", str(pgid), "-f", "cursor"], capture_output=True, check=False)
+    probe = subprocess.run(["pgrep", "-g", str(pgid), "-f", "grok"], capture_output=True, check=False)
     return probe.returncode == 0
 
 
 def terminate_group(pgid: int) -> None:
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    # On SIGTERM Grok stops the background work it started, which can take up
+    # to 10 s, so wait longer than that before SIGKILL.
+    for sig, grace in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pgid, sig)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + grace
         while time.monotonic() < deadline:
             # Reap the leader if it is our child, or its zombie keeps the group alive.
             with contextlib.suppress(ChildProcessError):
@@ -426,9 +428,42 @@ def run_lock():
         yield
 
 
+def parse_output(stdout: str) -> dict[str, Any] | None:
+    """Grok prints one final JSON object, compact or pretty-printed: a result,
+    or {"type": "error", "message": ...} when the run failed."""
+    decoder = json.JSONDecoder()
+    for start in reversed([match.start() for match in re.finditer(r"(?m)^\{", stdout)]):
+        with contextlib.suppress(ValueError):
+            # raw_decode ignores anything printed after the object, such as a notice.
+            value, _ = decoder.raw_decode(stdout, start)
+            if isinstance(value, dict) and value.get("type") in ("result", "error"):
+                return value
+    return None
+
+
+def require_grok_gate() -> None:
+    """Refuse to run without the hook that blocks git and forge writes."""
+    source, live = HOME / "ai-standards" / "grok", HOME / ".grok" / "hooks"
+    for name in ("delegate-gate.json", "delegate-gate.sh"):
+        try:
+            current = (live / name).read_bytes() if not (live / name).is_symlink() else None
+            matches = current == (source / name).read_bytes()
+        except OSError:
+            matches = False
+        if not matches:
+            raise Failure(f"~/.grok/hooks/{name} is missing, a symlink or stale; "
+                          "run ~/ai-standards/bootstrap.sh first.")
+
+
 def invoke_cursor(args: list[str], prompt: str, cwd: Path, timeout: int,
                   on_start: Callable[[int], None]) -> dict[str, Any]:
-    env = {**os.environ, "CURSOR_DELEGATE_RUN": "1"}
+    # MCP servers imported from Claude and Cursor (production databases among
+    # them) do not start; plugin servers still do, and --deny MCPTool(*) blocks
+    # calls to every server. Runs on a Cursor key go through Grok's background
+    # service, which refuses [shell_environment_policy] but already keeps
+    # CURSOR_API_KEY out of the commands it runs.
+    env = {**os.environ, "CURSOR_DELEGATE_RUN": "1",
+           "GROK_CLAUDE_MCPS_ENABLED": "false", "GROK_CURSOR_MCPS_ENABLED": "false"}
     started = time.monotonic()
     group: dict[str, int] = {}
 
@@ -436,6 +471,9 @@ def invoke_cursor(args: list[str], prompt: str, cwd: Path, timeout: int,
     # That also means it would outlive this wrapper, so forward termination, and
     # hold signals until the group is recorded so none slips in between.
     def on_signal(signum: int, _frame: Any) -> None:
+        # Stopping Grok can take 20 s; a second signal must not cut that short.
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
         if "pgid" in group:
             terminate_group(group["pgid"])
         raise SystemExit(128 + signum)
@@ -471,20 +509,20 @@ def invoke_cursor(args: list[str], prompt: str, cwd: Path, timeout: int,
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     duration = round(time.monotonic() - started, 1)
-    result = None
-    for line in reversed(stdout.splitlines()):
-        with contextlib.suppress(ValueError):
-            value = json.loads(line)
-            if isinstance(value, dict) and value.get("type") == "result":
-                result = value
-                break
+    output = parse_output(stdout)
+    result = output if output and output.get("type") == "result" else None
     if timed_out:
         status = "timeout"
     elif process.returncode != 0 or result is None or result.get("is_error"):
         status = "cursor_error"
     else:
         status = "ok"
-    message = result.get("result", "") if result else (stdout + "\n" + stderr).strip()
+    if result:
+        message = "\n".join(str(part) for part in (result.get("result"), result.get("error")) if part)
+    elif output and output.get("message"):
+        message = str(output["message"])
+    else:
+        message = (stdout + "\n" + stderr).strip()
     return {
         "status": status,
         "exit": process.returncode,
@@ -547,7 +585,7 @@ def cmd_model(args: argparse.Namespace) -> int:
 
 def cmd_models(args: argparse.Namespace) -> int:
     account = check_account(args.account or load_config()["account"])
-    return subprocess.run(["cursor-as", account, "--list-models"], check=False).returncode
+    return subprocess.run(["grok-as", account, "models"], check=False).returncode
 
 
 def copy_wip(top: Path, run: dict[str, Any]) -> int:
@@ -611,6 +649,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     config = require_on()
+    require_grok_gate()
     run = load_run(args.name)
     if run["applied"]:
         raise Failure("This run was already applied. Start a new one.")
@@ -631,8 +670,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         if any(v.startswith(("HEAD moved", "Files were staged")) for v in before["violations"]):
             raise Failure("The worktree HEAD or index changed before this run. Clean up and prepare again.")
         state_before = repo_state(run)
-        command = ["cursor-as", account, "-p", "--trust", "--sandbox", "enabled",
-                   "--model", model, "--output-format", "json", "--workspace", str(worktree)]
+        # Headless ask mode refuses every edit, so the run must always approve.
+        # Deny rules and the delegate-gate hook still apply in that mode. The
+        # cursor-delegate sandbox profile (ai-standards/grok/sandbox.toml)
+        # write-protects everything but the worktree, temp dirs and parts of
+        # ~/.grok, and hides credentials. macOS cannot block the network, so
+        # web tools are off and the brief forbids the rest.
+        command = ["grok-as", account, "-p", "--trust", "--sandbox", "cursor-delegate",
+                   "--always-approve", "--deny", "MCPTool(*)", "--disable-web-search",
+                   "--model", model, "--output-format", "json", "--cwd", str(worktree)]
         if run["session_id"] and not args.fresh:
             command += ["--resume", run["session_id"]]
         prompt = HEADER.format(allow=", ".join(run["allow"])) + brief
@@ -813,11 +859,11 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="show mode, account and model").set_defaults(fn=cmd_status)
     for mode in MODES:
         sub.add_parser(mode, help=f"set mode to {mode}").set_defaults(fn=cmd_mode)
-    a = sub.add_parser("account", help="show or set the cursor-as account")
+    a = sub.add_parser("account", help="show or set the grok-as account")
     a.add_argument("name", nargs="?")
     a.set_defaults(fn=cmd_account)
-    sub.add_parser("accounts", help="list cursor-as accounts").set_defaults(fn=cmd_accounts)
-    m = sub.add_parser("model", help="show or set the default model (any Cursor model id)")
+    sub.add_parser("accounts", help="list grok-as accounts").set_defaults(fn=cmd_accounts)
+    m = sub.add_parser("model", help="show or set the default model (any model id grok -m accepts)")
     m.add_argument("id", nargs="?")
     m.set_defaults(fn=cmd_model)
     ms = sub.add_parser("models", help="list models available to an account")
@@ -834,7 +880,7 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--model", help="override the default model for this run")
     r.add_argument("--account", help="override the default account for this run")
     r.add_argument("--timeout", type=int, default=1800, help="seconds (default 1800)")
-    r.add_argument("--fresh", action="store_true", help="start a new Cursor chat instead of resuming")
+    r.add_argument("--fresh", action="store_true", help="start a new session instead of resuming")
     r.set_defaults(fn=cmd_run)
     for name, fn, text in (("check", cmd_check, "re-run the gate on the worktree"),
                            ("diff", cmd_diff, "show the change against the starting point")):

@@ -1,9 +1,12 @@
 ---
 name: cursor-delegate
-description: Delegate a scoped implementation task to the Cursor agent CLI, then gate, review and apply the result. Use when Rudra asks to delegate to Cursor, or when a session note says delegation is in auto mode and the task fits.
+description: Delegate a scoped implementation task to the Grok Build CLI (formerly the Cursor CLI), then gate, review and apply the result. Use when Rudra asks to delegate to Cursor or Grok, or when a session note says delegation is in auto mode and the task fits.
 ---
 
 # Cursor delegate
+
+The delegate runs Grok Build (`grok-as`, which replaced the Cursor CLI) with
+the configured Cursor key. "Cursor" below means that delegated agent.
 
 Claude stays the planner and reviewer. Cursor only types. Nothing Cursor writes
 counts as done until Claude accepts it to the same standard as Claude's own code.
@@ -38,8 +41,11 @@ SOS, CallKit, payments, Razorpay, Shorebird, live operations.
    contracts, tests, nearest example. Load the stack skills for the repo.
 2. `cursor-delegate prepare <repo> --name <short-name>`. It creates
    `~/workspace/worktrees/<repo>/delegate-<name>` on a throwaway branch and
-   copies uncommitted work. Network is blocked inside Cursor's sandbox, so
-   install dependencies in that worktree yourself if checks need them.
+   copies uncommitted work. Grok's `cursor-delegate` sandbox profile allows
+   writes only to the worktree, temp dirs and parts of `~/.grok`, and hides
+   credentials. macOS cannot block its network, so only the brief forbids
+   network use: install dependencies in that worktree yourself if checks
+   need them.
 3. Write the brief to a scratch file (template below).
 4. `cursor-delegate run <name> --brief <file> --allow <path> [--allow ...]`.
    Paths are exact files, `dir/` prefixes or globs. Build, lint, lockfile,

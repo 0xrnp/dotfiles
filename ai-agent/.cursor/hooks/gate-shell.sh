@@ -111,7 +111,7 @@ if os.environ.get("CURSOR_DELEGATE_RUN") == "1":
     for sub in re.findall(git + r"([A-Za-z][\w-]*)", c):
         if sub not in read_only_git:
             deny(f"Blocked: git {sub} is not allowed in a delegated run.")
-    if re.search(r"(?:^|[;&|(]\s*|\s)(?:gh|bkt)(?:\s|$)", c):
+    if re.search(r"(?:^|[;&|(]\s*|\s|/)(?:gh|bkt)(?:\s|$)", c):
         deny("Blocked: forge CLIs are not allowed in a delegated run.")
 
 # --- Ask: git writes (user must explicitly want commits/pushes) ---

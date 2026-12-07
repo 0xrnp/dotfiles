@@ -1,0 +1,32 @@
+#!/bin/bash
+# Run grok with the Cursor API key for a named account.
+# Keys are shared with cursor-as: ~/.config/cursor-keys/<name>.key (chmod 600).
+# CURSOR_API_KEY takes precedence over grok's browser sign-in for this process.
+# No account name uses "default".
+set -euo pipefail
+
+keydir="$HOME/.config/cursor-keys"
+
+case "${1:-}" in
+  -h|--help)
+    echo "usage: grok-as [account] [grok args...]   (no account = default)"
+    echo "       grok-as --list"
+    exit 0 ;;
+  --list)
+    ls "$keydir" 2>/dev/null | sed -n 's/\.key$//p'
+    exit 0 ;;
+esac
+
+name="default"
+if [[ $# -gt 0 && "$1" != -* ]]; then
+  name="$1"; shift
+fi
+
+keyfile="$keydir/$name.key"
+if [[ ! -s "$keyfile" ]]; then
+  echo "grok-as: no key for '$name' (expected $keyfile)" >&2
+  exit 1
+fi
+
+echo "Account: $name" >&2
+CURSOR_API_KEY="$(<"$keyfile")" exec grok "$@"

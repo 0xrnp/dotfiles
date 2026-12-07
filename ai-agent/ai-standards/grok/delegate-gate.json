@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Shell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "delegate-gate.sh",
+            "timeout": 10,
+            "failClosed": true
+          }
+        ]
+      }
+    ]
+  }
+}

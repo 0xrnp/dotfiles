@@ -28,6 +28,17 @@ for skill in "${legacy_cursor_skills[@]}"; do
   fi
 done
 
-stow --dir="$dotfiles_root" --target="$HOME" --restow ai-agent codex
+# A missing ~/.grok would make stow link the whole folder into the repo, and
+# Grok's sandbox refuses a symlinked home.
+mkdir -p "$HOME/.grok"
+stow --dir="$dotfiles_root" --target="$HOME" --restow ai-agent codex grok
+# Grok's sandbox refuses symlinked hook files, so these are copied, not stowed.
+install -d "$HOME/.grok/hooks"
+install -m 644 "$script_dir/grok/delegate-gate.json" "$HOME/.grok/hooks/"
+install -m 755 "$script_dir/grok/delegate-gate.sh" "$HOME/.grok/hooks/"
+# sandbox.toml may hold Rudra's own profiles, so only an empty one is replaced.
+if [[ ! -s "$HOME/.grok/sandbox.toml" ]]; then
+  install -m 600 "$script_dir/grok/sandbox.toml" "$HOME/.grok/sandbox.toml"
+fi
 python3 "$HOME/ai-standards/install-agent-hooks.py"
 "$HOME/ai-standards/check.sh"

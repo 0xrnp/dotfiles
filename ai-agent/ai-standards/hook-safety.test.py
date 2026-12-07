@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 HOOKS = Path(__file__).resolve().parents[1] / ".cursor" / "hooks"
+GROK_GATE = Path(__file__).resolve().parent / "grok" / "delegate-gate.sh"
 
 
 class HookSafetyTests(unittest.TestCase):
@@ -36,6 +37,7 @@ class HookSafetyTests(unittest.TestCase):
             "git status && git branch -D topic": "deny",
             "gh pr view 1": "deny",
             "bkt pr diff 1": "deny",
+            "/opt/homebrew/bin/gh api -X POST repos/o/r/issues/1/comments": "deny",
         }
         for command, expected in cases.items():
             with self.subTest(command=command):
@@ -46,6 +48,49 @@ class HookSafetyTests(unittest.TestCase):
         normal = {"CURSOR_DELEGATE_RUN": None}
         self.assertEqual(self.decision("gate-shell.sh", {"command": "git add -A"}, normal), "allow")
         self.assertEqual(self.decision("gate-shell.sh", {"command": "gh pr view 1"}, normal), "allow")
+
+    def test_grok_delegate_gate(self):
+        with tempfile.TemporaryDirectory(prefix="grok-gate-check-") as home:
+            (Path(home) / ".cursor").mkdir()
+            (Path(home) / ".cursor" / "hooks").symlink_to(HOOKS)
+
+            def grok(payload, delegated=True, root=None, gate_home=home):
+                env = {**os.environ, "HOME": gate_home}
+                env.pop("CURSOR_DELEGATE_RUN", None)
+                env.pop("GROK_WORKSPACE_ROOT", None)
+                if delegated:
+                    env["CURSOR_DELEGATE_RUN"] = "1"
+                if root:
+                    env["GROK_WORKSPACE_ROOT"] = root
+                raw = payload if isinstance(payload, str) else json.dumps(payload)
+                result = subprocess.run([str(GROK_GATE)], input=raw, text=True,
+                                        capture_output=True, check=True, env=env)
+                return json.loads(result.stdout)["decision"] if result.stdout.strip() else "allow"
+
+            def shell(command, **extra):
+                return {"toolName": "run_terminal_command", "toolInput": {"command": command},
+                        "toolInputTruncated": False, **extra}
+
+            cases = {
+                "git status --short": "allow",
+                "npm test": "allow",
+                "git -C /tmp/example commit -m example": "deny",
+                "gh pr view 1": "deny",
+                "rm -rf build": "deny",  # "ask" in the shared gate; nobody can answer it here
+            }
+            for command, expected in cases.items():
+                with self.subTest(command=command):
+                    self.assertEqual(grok(shell(command)), expected)
+            self.assertEqual(grok(shell("ls", toolInputTruncated=True)), "deny")
+            self.assertEqual(grok({"toolInput": {"command": "ls"}}), "deny")
+            self.assertEqual(grok("{"), "deny")
+            self.assertEqual(grok(shell("git commit -m example"), delegated=False), "allow")
+            # A delegate worktree is gated even when the run's environment is lost.
+            worktree = "/Users/x/workspace/worktrees/demo/delegate-task"
+            self.assertEqual(grok(shell("git commit -m example"), delegated=False, root=worktree), "deny")
+            self.assertEqual(grok(shell("git status"), delegated=False, root=worktree), "allow")
+            with tempfile.TemporaryDirectory(prefix="grok-gate-missing-") as bare:
+                self.assertEqual(grok(shell("ls"), gate_home=bare), "deny")
 
     def test_invalid_payloads_fail_closed(self):
         for hook in ("gate-shell.sh", "gate-mcp.sh", "gate-read.sh"):

@@ -1,7 +1,8 @@
-"""Exercise cursor-delegate against a fake cursor-as in a temporary HOME."""
+"""Exercise cursor-delegate against a fake grok-as in a temporary HOME."""
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -11,8 +12,9 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".local" / "bin" / "cursor-delegate"
+GROK_SOURCE = Path(__file__).resolve().parent / "grok"
 
-FAKE_CURSOR_AS = textwrap.dedent("""\
+FAKE_GROK_AS = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, pathlib, subprocess, sys, time
     args = sys.argv[1:]
@@ -20,11 +22,14 @@ FAKE_CURSOR_AS = textwrap.dedent("""\
         print("default\\nlekha")
         sys.exit(0)
     with open(os.environ["FAKE_LOG"], "a") as log:
-        log.write(json.dumps({"argv": args, "delegate_env": os.environ.get("CURSOR_DELEGATE_RUN")}) + "\\n")
-    if "--list-models" in args:
+        log.write(json.dumps({"argv": args, "delegate_env": os.environ.get("CURSOR_DELEGATE_RUN"),
+                               "mcps": [os.environ.get("GROK_CLAUDE_MCPS_ENABLED"),
+                                        os.environ.get("GROK_CURSOR_MCPS_ENABLED")],
+                               "grok_config": os.environ.get("GROK_CONFIG")}) + "\\n")
+    if args[1:] == ["models"]:
         print("composer-2.5")
         sys.exit(0)
-    ws = pathlib.Path(args[args.index("--workspace") + 1])
+    ws = pathlib.Path(args[args.index("--cwd") + 1])
     action = os.environ.get("FAKE_ACTION", "edit")
     app = ws / "src" / "app.txt"
     def append(text):
@@ -32,7 +37,7 @@ FAKE_CURSOR_AS = textwrap.dedent("""\
     def git(*a):
         subprocess.run(["git", "-C", str(ws), *a], check=True, capture_output=True)
     if action == "error":
-        print("Error: usage limit reached for key crsr_abcdef0123456789")
+        print(json.dumps({"type": "error", "message": "usage limit reached for key crsr_abcdef0123456789"}))
         sys.exit(1)
     if action == "hang":
         time.sleep(60)
@@ -98,8 +103,17 @@ FAKE_CURSOR_AS = textwrap.dedent("""\
         child = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         pathlib.Path(os.environ["FAKE_PID"]).write_text(str(child.pid))
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
-                      "result": "done", "session_id": "sess-1", "usage": {"inputTokens": 1}}))
+    print("note before the result")
+    if action == "error_exit0":
+        print(json.dumps({"type": "error", "message": "boom"}))
+        sys.exit(0)
+    final = {"type": "result", "subtype": "success", "is_error": False,
+             "result": "done", "session_id": "sess-1", "usage": {"inputTokens": 1}}
+    if action == "is_error":
+        final.update(subtype="error", is_error=True, result="", error="hook stopped the run")
+    print(json.dumps(final, indent=2))
+    if action == "trailing":
+        print("A new version of Grok Build is available")
 """)
 
 
@@ -109,9 +123,15 @@ class CursorDelegateTests(unittest.TestCase):
         self.home = Path(self.tmp.name)
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
-        fake = bin_dir / "cursor-as"
-        fake.write_text(FAKE_CURSOR_AS)
+        fake = bin_dir / "grok-as"
+        fake.write_text(FAKE_GROK_AS)
         fake.chmod(0o755)
+        (self.home / "ai-standards").mkdir()
+        (self.home / "ai-standards" / "grok").symlink_to(GROK_SOURCE)
+        self.grok_hooks = self.home / ".grok" / "hooks"
+        self.grok_hooks.mkdir(parents=True)
+        for name in ("delegate-gate.json", "delegate-gate.sh"):
+            shutil.copy2(GROK_SOURCE / name, self.grok_hooks / name)
         self.log = self.home / "fake.log"
         self.env = {
             "HOME": str(self.home),
@@ -208,9 +228,12 @@ class CursorDelegateTests(unittest.TestCase):
         call = self.calls()[0]
         argv = call["argv"]
         self.assertEqual(call["delegate_env"], "1")
-        self.assertNotIn("--force", argv)
-        self.assertNotIn("--yolo", argv)
-        self.assertEqual(argv[argv.index("--sandbox") + 1], "enabled")
+        self.assertEqual(call["mcps"], ["false", "false"])
+        self.assertIn("--always-approve", argv)
+        self.assertEqual(argv[argv.index("--deny") + 1], "MCPTool(*)")
+        self.assertIn("--disable-web-search", argv)
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "cursor-delegate")
+        self.assertIsNone(call["grok_config"])
         self.assertEqual(argv[argv.index("--model") + 1], "composer-2.5")
         self.assertIn("Edit only these paths: src/", argv[-1])
         self.assertNotIn("--resume", argv)
@@ -229,6 +252,29 @@ class CursorDelegateTests(unittest.TestCase):
         fresh = self.cd("run", "task", "--brief", str(self.brief), "--fresh")
         self.assertNotIn("--resume", self.calls()[2]["argv"])
         self.assertEqual(fresh.returncode, 0)
+
+    def test_grok_output_shapes(self):
+        cases = {"error_exit0": (3, "boom"), "is_error": (3, "hook stopped the run"),
+                 "trailing": (0, "done")}
+        for index, (action, (code, message)) in enumerate(cases.items()):
+            with self.subTest(action=action):
+                result = self.start(name=f"o{index}", FAKE_ACTION=action)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(message, json.loads(result.stdout)["cursor_report"])
+
+    def test_missing_or_stale_grok_gate_refuses_to_run(self):
+        gate = self.grok_hooks / "delegate-gate.sh"
+        for broken in ("missing", "stale", "symlink"):
+            with self.subTest(broken=broken):
+                gate.unlink(missing_ok=True)
+                if broken == "stale":
+                    gate.write_text("#!/bin/sh\nexit 0\n")
+                if broken == "symlink":
+                    gate.symlink_to(GROK_SOURCE / "delegate-gate.sh")
+                result = self.start(name=f"g-{broken}")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("bootstrap.sh", result.stderr)
+                self.assertFalse(self.log.exists())
 
     def test_gate_violations(self):
         cases = {
