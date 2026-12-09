@@ -77,10 +77,10 @@ Primary language skills cover JavaScript/TypeScript (`js-ts-engineering`,
 `ts-correctness`), Dart/Flutter, Python, Terraform/HCL, Rust, and Go
 (`go-engineering`, plus `golang-concurrency`, `golang-context`,
 `golang-error-handling`, and `golang-testing` for those failure modes). Cross-cutting skills cover contracts, stored shape,
-system design, impact analysis, MongoDB aggregation, prose, final review,
-systematic debugging, test-first changes, verification before completion,
-security hardening, and Bitbucket PR review (`pr-review`,
-`pr-review-and-comment`, `add-pr-comments`).
+system design, impact analysis, MongoDB aggregation, prose, teaching with
+diagrams (`explain`), final review, systematic debugging, test-first changes,
+verification before completion, security hardening, and Bitbucket PR review
+(`pr-review`, `pr-review-and-comment`, `add-pr-comments`).
 Homes-specific skills apply only in Homes repositories.
 
 `service-reliability` covers backend failure, concurrency, queue, and recovery

@@ -15,7 +15,8 @@ repository code remain authoritative.
 
 | Situation | Read |
 |---|---|
-| Question-only request | Nothing. Answer without editing. |
+| Status, lookup, or yes/no question | Nothing. Answer without editing. |
+| How or why something works, a difference between two things, or learning a topic | `explain`; no edits to repositories, notes, or config unless Rudra asks for a note |
 | Rudra named a skill | That skill, plus other skills only for distinct risks in the task |
 | Existing behavior, shared code, or "what else breaks" | `blast-radius` |
 | Stored shape, collection, table, field, index, or migration | `schema-design` |
