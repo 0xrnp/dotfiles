@@ -51,6 +51,7 @@ repository code remain authoritative.
 | Delegate implementation to Cursor, or a session note says delegation is in auto mode | `cursor-delegate` |
 | Docs, skill text, or other user-facing prose | `unslop` |
 | Tests fail, builds break, or behavior is wrong | `systematic-debugging` |
+| Reproducible bug fix, or new behavior with clear acceptance criteria | `test-first`; when the cause is unknown, `systematic-debugging` through root cause first |
 | About to claim done on non-trivial code | `verification-before-completion` then `self-review` |
 | Auth, input, tenancy, payments, or external trust boundaries | `security-hardening` |
 | Before finishing non-trivial or multi-file code | `self-review`, including its independent pass for multi-file or high-risk diffs |

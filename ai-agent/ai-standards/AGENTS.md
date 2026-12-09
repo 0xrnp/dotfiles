@@ -164,6 +164,10 @@ uncertainty. Do not invent traffic, availability targets, or future requirements
 Prefer the standard library, platform capability, existing dependency, and
 existing pattern in that order. Add a dependency only for a concrete benefit
 that exceeds its maintenance, security, size, and compatibility costs.
+Before writing a new helper, utility, or integration, search the standard
+library, existing dependencies, and the repository for one that already does
+the job. If a search was not possible, say what was not checked instead of
+reporting that nothing exists.
 
 Validate untrusted input at trust boundaries. Preserve established error,
 nullability, retry, cancellation, ordering, and side-effect contracts.
