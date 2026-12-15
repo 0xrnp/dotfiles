@@ -25,8 +25,12 @@ def verify_command(product: str, event: str) -> str:
     return f'python3 "{VERIFY}" {product} {event}'
 
 
+RTK_CLAUDE = '"$HOME/ai-standards/rtk-hook.sh" claude'
+
+
 def rtk_command(product: str) -> str:
-    return f"rtk hook {product}"
+    # Claude goes through a wrapper that skips rewrites in auto mode.
+    return RTK_CLAUDE if product == "claude" else f"rtk hook {product}"
 
 
 def ensure_hook(
@@ -142,6 +146,8 @@ def reconcile(product: str, path: Path) -> bool:
             changed |= remove_hook(config, event, verify_command(product, verify_event))
         else:
             changed |= ensure_hook(config, event, verify_command(product, verify_event), timeout)
+    if product == "claude":
+        changed |= remove_hook(config, "PreToolUse", "rtk hook claude")
     changed |= ensure_hook(config, "PreToolUse", rtk_command(product), matcher="Bash")
     if changed:
         write_atomic(path, config)
