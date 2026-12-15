@@ -7,7 +7,7 @@ Claude and Codex settings without replacing other integrations.
 Personal configuration stays out of work repositories unless a project rule is
 intended for the whole team. The reusable pieces (core policy, engineering skills,
 subagents, verify-turn, guard hooks) live in the separate `agent-kit` repository
-at `~/workspace/agent-kit`, linked as `~/.agent-kit`. This package holds only
+at `~/self/github/agent-kit`, linked as `~/.agent-kit`. This package holds only
 what is personal.
 
 ## Sources of truth
@@ -40,7 +40,7 @@ Clone the dotfiles repository at `~/dotfiles`, install GNU Stow, Python 3,
 and `jq`, then run:
 
 ```bash
-git clone <agent-kit remote> ~/workspace/agent-kit   # or set AGENT_KIT_DIR
+git clone git@github-personal:0xrnp/agent-kit.git ~/self/github/agent-kit   # or set AGENT_KIT_DIR
 ~/dotfiles/ai-agent/ai-standards/bootstrap.sh
 ```
 

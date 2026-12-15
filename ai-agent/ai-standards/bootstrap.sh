@@ -43,7 +43,7 @@ if [[ ! -s "$HOME/.grok/sandbox.toml" ]]; then
   install -m 600 "$script_dir/grok/sandbox.toml" "$HOME/.grok/sandbox.toml"
 fi
 # Kit skills, subagents, and Claude's verify-turn hooks come from agent-kit.
-kit="${AGENT_KIT_DIR:-$HOME/workspace/agent-kit}"
+kit="${AGENT_KIT_DIR:-$HOME/self/github/agent-kit}"
 [[ -f "$kit/install.py" ]] || {
   printf '%s\n' "agent-kit is missing at $kit; clone it there or set AGENT_KIT_DIR."
   exit 1
