@@ -6,6 +6,8 @@ export PYTHONDONTWRITEBYTECODE=1
 H="$HOME"
 
 test -r "$H/ai-standards/AGENTS.md"
+test -r "$H/.agent-kit/AGENTS.md"
+test -x "$H/.agent-kit/install.py"
 test -x "$H/.cursor/hooks/gate-shell.sh"
 test -x "$H/.cursor/hooks/gate-mcp.sh"
 test -x "$H/.cursor/hooks/gate-read.sh"
@@ -40,8 +42,9 @@ skills = home / ".agents" / "skills"
 cursor = home / ".cursor"
 
 required_skills = {
-    "add-pr-comments",
     "blast-radius",
+    "brief",
+    "code-tour",
     "commit-authoring",
     "contract-design",
     "cursor-delegate",
@@ -57,14 +60,16 @@ required_skills = {
     "homes-git",
     "homes-js-ts",
     "js-ts-engineering",
+    "kata",
     "meta-react-native",
+    "mobile-verification",
     "mongo-aggregations",
+    "nvim-help",
+    "notes-placement",
     "pr-authoring",
+    "postgres",
     "pr-feedback",
-    "pr-feedback-fix",
-    "pr-feedback-resolve",
     "pr-review",
-    "pr-review-and-comment",
     "python-engineering",
     "react-native",
     "rust-engineering",
@@ -84,11 +89,6 @@ required_skills = {
 }
 
 canonical = (standards / "AGENTS.md").resolve()
-for target in (
-    home / ".codex" / "AGENTS.md",
-    home / ".grok" / "AGENTS.md",
-):
-    assert target.resolve() == canonical, f"wrong canonical policy: {target}"
 
 import tomllib
 
@@ -105,7 +105,14 @@ assert live.get("profiles", {}).get("cursor-delegate") == profile, (
     "ai-standards/grok/sandbox.toml"
 )
 
-core = canonical.read_text()
+# The always-loaded policy is the core policy from agent-kit plus the personal overlay.
+kit_core = home / ".agent-kit" / "AGENTS.md"
+core = kit_core.read_text() + "\n" + canonical.read_text()
+# Codex and Grok cannot import, so bootstrap.sh writes them this exact text.
+for target in (home / ".codex" / "AGENTS.md", home / ".grok" / "AGENTS.md"):
+    assert not target.is_symlink() and target.read_text() == core, (
+        f"{target} is missing or stale; run bootstrap.sh"
+    )
 for required in (
     "Checkout placement",
     "Plan, then implement",
@@ -125,6 +132,7 @@ found = {path.parent.name for path in skills.glob("*/SKILL.md")}
 assert not required_skills - found, f"missing skills: {sorted(required_skills - found)}"
 for path in [
     standards / "AGENTS.md",
+    kit_core,
     standards / "README.md",
     standards / "cursor-user-rules.md",
     *(skills / name / "SKILL.md" for name in required_skills),
@@ -160,7 +168,6 @@ for name in (
     "golang-error-handling",
     "golang-testing",
     "test-first",
-    "explain",
     "ts-correctness",
     "service-reliability",
     "delivery-engineering",
@@ -169,6 +176,11 @@ for name in (
     "rust-port",
 ):
     assert f"`{name}`" in guide, f"missing skill route: {name}"
+# The kit guide stays project-neutral; personal and Homes skills are routed by the overlay.
+overlay = (standards / "AGENTS.md").read_text()
+for name in ("explain", "kata", "code-tour", "cursor-delegate", "homes-git", "homes-js-ts", "homes-flutter"):
+    assert f"`{name}`" in overlay, f"missing personal skill route: {name}"
+assert "homes" not in guide.lower(), "kit using-skill-guide must not name Homes"
 for name in ("rust-best-practices", "rust-review", "rust-port"):
     installed = skills / name
     if installed.exists():
@@ -240,6 +252,7 @@ with tempfile.TemporaryDirectory(prefix="agent-hooks-check-") as directory:
         "Stop": [{"hooks": [
             {"command": module.command("claude", "lock")},
             {"command": "third-party stop"},
+            {"command": module.verify_command("claude", "stop")},
         ]}],
     }}))
     assert module.reconcile("claude", fixture)
@@ -252,9 +265,10 @@ with tempfile.TemporaryDirectory(prefix="agent-hooks-check-") as directory:
         "hooks": [{"type": "command", "command": module.rtk_command("claude")}],
     }
     assert kept["Stop"][0]["hooks"] == [{"command": "third-party stop"}]
+    # agent-kit owns Claude's verify-turn hooks, so the personal installer removes its copy.
     for event, verify_event, _ in module.VERIFY_EVENTS:
-        handlers = [handler for group in kept[event] for handler in group["hooks"]]
-        assert handlers[-1]["command"] == module.verify_command("claude", verify_event)
+        handlers = [handler for group in kept.get(event, []) for handler in group["hooks"]]
+        assert module.verify_command("claude", verify_event) not in [h["command"] for h in handlers]
 
     source = Path(directory) / "source"
     (source / "example").mkdir(parents=True)
@@ -286,7 +300,12 @@ for product in ("claude", "codex"):
     for event in ("prompt", "tool", "lock"):
         assert module.command(product, event) not in commands, f"legacy {product} gate remains"
     for event in ("start", "stop"):
-        assert module.verify_command(product, event) in commands, f"{product} verify hook missing; run install-agent-hooks.py"
+        if product == "claude":
+            kit_verify = f'python3 "$HOME/.agent-kit/hooks/verify-turn.py" claude {event}'
+            assert kit_verify in commands, "claude verify hook missing; run agent-kit install.py"
+            assert module.verify_command(product, event) not in commands, "duplicate claude verify hook"
+        else:
+            assert module.verify_command(product, event) in commands, f"{product} verify hook missing; run install-agent-hooks.py"
     assert module.rtk_command(product) in commands, f"{product} rtk hook missing; run install-agent-hooks.py"
     expected_delegate = product == "claude"
     assert (module.DELEGATE_CONTEXT in commands) == expected_delegate, (
@@ -337,5 +356,7 @@ print("OK")
 PY
 
 python3 -B "$H/ai-standards/hook-safety.test.py"
-python3 -B "$H/ai-standards/verify-turn.test.py"
+python3 -B "$H/.agent-kit/hooks/verify-turn.test.py"
+python3 -B "$H/.agent-kit/tests/install.test.py"
+(cd "$H/.agent-kit/vendor/agent-harness" && node --test tests/scripts/*.test.mjs >/dev/null)
 python3 -B "$H/ai-standards/cursor-delegate.test.py"

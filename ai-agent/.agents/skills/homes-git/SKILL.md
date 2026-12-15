@@ -1,26 +1,34 @@
 ---
 name: homes-git
-description: Branching, worktrees, and Linear tickets for ASBL Homes git repos. Use when implementing in Homes, or when creating a branch, worktree, commit, PR, or when Rudra mentions a ticket ID.
+description: Branching, worktrees, and Linear tickets for ASBL Homes git repos. Use when implementing in Homes, or when creating a branch, worktree, commit, PR, or when the user mentions a ticket ID.
 ---
 
 # Homes git
 
-Personal skill. Do not create Linear tickets. Do not commit or push unless Rudra asked. Do not force-push main/master.
+Do not create Linear tickets. Do not commit or push unless the user asked. Do not force-push main/master.
 
 Homes git lives under `~/workspace/homes/**` (api, web, three Flutter apps, shared packages, lambdas).
 
-Use the checkout Rudra or the host supplied. The global checkout-placement rules
-live in `~/ai-standards/AGENTS.md`. This skill adds Homes ticket, branch, and
+Use the checkout the user or the host supplied. The global checkout-placement rules
+live in the core `AGENTS.md` (`~/.agent-kit/AGENTS.md`). This skill adds Homes ticket, branch, and
 worktree-path rules.
+
+High-risk areas: tenant `project` scope, visitors, gates, SOS, CallKit,
+payments, Razorpay, Shorebird, and live operations. Name them before touching
+them.
+
+`homes-ecosystem` (Expo / React Native): its `.cursor/rules/` (`10-app`,
+`20-data`, `25-session`) are authoritative. UI, tokens, fonts, and sheets come
+from `@asbl/forge`; a missing component is an upstream request.
 
 ## Ticket
 
-- If Rudra gives an ID (`EREV-831`, `INS-10`, …), use it in the branch name.
+- If the user gives an ID (`EREV-831`, `INS-10`, …), use it in the branch name.
 - Before **branch / commit / PR** on a Homes repo: ask once for a ticket ID. Wait if they skip.
 - When there is no ticket, commits carry no marker. Never write `NO TICKET`.
 - File edits within the requested scope may proceed without a ticket.
 - Never create a Linear issue yourself. Linear MCP: only after it is authenticated; otherwise the ticket ID comes from chat.
-- Comment/update Linear only when Rudra asks.
+- Comment/update Linear only when the user asks.
 
 Ask for a ticket ID before creating a branch, commit, or PR. A user who says
 there is no ticket may proceed without one; no control token is required.
@@ -29,23 +37,23 @@ there is no ticket may proceed without one; no control token is required.
 
 1. `git fetch` (or pull) before you touch code on a new branch.
 2. Default base: `main` / `master` unless that would collide with active `staging` / `test` work. If unsure, say so and ask. Check recent activity on those remotes; do not guess.
-3. Name: `<ticket>-short-slug` when a ticket exists, otherwise the name Rudra gave.
+3. Name: `<ticket>-short-slug` when a ticket exists, otherwise the name the user gave.
 
 ## Worktrees
 
-When Rudra asks for a new worktree on a Homes repo, use
+When the user asks for a new worktree on a Homes repo, use
 `~/workspace/worktrees/<repo>/<name>/` (example: `homes-api-app/topaz-plover`).
 All workspace worktrees live under `~/workspace/worktrees/`, including Homes.
 
 Flutter worktrees are expensive (`pub get`, `build_runner`, CocoaPods). Use the
-open checkout unless Rudra or the host supplied a worktree, or isolation is
+open checkout unless the user or the host supplied a worktree, or isolation is
 needed for concurrent work.
 
 **When not**
 
 - Nested worktree. Worktree into prod/staging checkouts. Worktree because a question was asked.
 - Cursor isolated/best-of-n runs already create worktrees. Do not nest another inside those.
-- Rudra asked to edit the main checkout.
+- The user asked to edit the main checkout.
 
 **How**
 

@@ -133,8 +133,15 @@ def reconcile(product: str, path: Path) -> bool:
     changed |= remove_hook(config, "Stop", command(product, "lock"))
     if product == "claude":
         changed |= ensure_hook(config, "SessionStart", DELEGATE_CONTEXT, 5)
+        if "statusLine" not in config:
+            config["statusLine"] = {"type": "command", "command": str(Path.home() / "ai-standards" / "statusline.sh"), "padding": 0}
+            changed = True
     for event, verify_event, timeout in VERIFY_EVENTS:
-        changed |= ensure_hook(config, event, verify_command(product, verify_event), timeout)
+        if product == "claude":
+            # agent-kit's install.py owns Claude's verify-turn hooks; a second copy would run checks twice.
+            changed |= remove_hook(config, event, verify_command(product, verify_event))
+        else:
+            changed |= ensure_hook(config, event, verify_command(product, verify_event), timeout)
     changed |= ensure_hook(config, "PreToolUse", rtk_command(product), matcher="Bash")
     if changed:
         write_atomic(path, config)

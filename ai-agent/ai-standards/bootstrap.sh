@@ -28,10 +28,12 @@ for skill in "${legacy_cursor_skills[@]}"; do
   fi
 done
 
-# A missing ~/.grok would make stow link the whole folder into the repo, and
-# Grok's sandbox refuses a symlinked home.
-mkdir -p "$HOME/.grok"
-stow --dir="$dotfiles_root" --target="$HOME" --restow ai-agent codex grok
+# Grok's sandbox refuses a symlinked home, and the policy files below need it.
+mkdir -p "$HOME/.grok" "$HOME/.codex"
+# A missing target folder would let stow fold it into a link to this repo, and
+# agent-kit's install.py would then write skills, agents, and settings inside it.
+mkdir -p "$HOME/.agents/skills" "$HOME/.claude" "$HOME/.cursor"
+stow --dir="$dotfiles_root" --target="$HOME" --restow ai-agent
 # Grok's sandbox refuses symlinked hook files, so these are copied, not stowed.
 install -d "$HOME/.grok/hooks"
 install -m 644 "$script_dir/grok/delegate-gate.json" "$HOME/.grok/hooks/"
@@ -40,5 +42,18 @@ install -m 755 "$script_dir/grok/delegate-gate.sh" "$HOME/.grok/hooks/"
 if [[ ! -s "$HOME/.grok/sandbox.toml" ]]; then
   install -m 600 "$script_dir/grok/sandbox.toml" "$HOME/.grok/sandbox.toml"
 fi
+# Kit skills, subagents, and Claude's verify-turn hooks come from agent-kit.
+kit="${AGENT_KIT_DIR:-$HOME/workspace/agent-kit}"
+[[ -f "$kit/install.py" ]] || {
+  printf '%s\n' "agent-kit is missing at $kit; clone it there or set AGENT_KIT_DIR."
+  exit 1
+}
+env -u CLAUDE_CONFIG_DIR python3 "$kit/install.py"
 python3 "$HOME/ai-standards/install-agent-hooks.py"
+# Codex and Grok have no @import, so each gets one generated file: core policy,
+# then the personal overlay. check.sh reports drift; rerun this script to refresh.
+for policy in "$HOME/.codex/AGENTS.md" "$HOME/.grok/AGENTS.md"; do
+  [[ -L "$policy" ]] && unlink "$policy"
+  { cat "$kit/AGENTS.md"; printf '\n'; cat "$script_dir/AGENTS.md"; } > "$policy"
+done
 "$HOME/ai-standards/check.sh"

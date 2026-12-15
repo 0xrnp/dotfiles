@@ -1,6 +1,8 @@
 # Personal agent standards
 
-Read and follow `~/ai-standards/AGENTS.md`.
+Follow the core standards (`~/.agent-kit/AGENTS.md`) and personal standards
+(`~/ai-standards/AGENTS.md`). A session-start hook injects both; read them
+only if they are not already in context.
 
 For non-question work when no skill was named, read
 `~/.agents/skills/using-skill-guide/SKILL.md` and load only relevant skills.

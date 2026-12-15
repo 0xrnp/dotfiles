@@ -1,3 +1,4 @@
+@~/.agent-kit/AGENTS.md
 @~/ai-standards/AGENTS.md
 
 # Claude Code

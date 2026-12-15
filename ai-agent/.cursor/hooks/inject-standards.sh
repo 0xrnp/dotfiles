@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
-# Inject the canonical personal standards into every Cursor agent session.
+# Inject the team and personal standards into every Cursor agent session.
 # Fail open: never block session start.
 set -u
 
-STANDARDS="${HOME}/ai-standards/AGENTS.md"
 PRIORITY='PRIORITY: classify the request, inspect evidence, present a file-level plan for non-trivial changes, then implement and verify within the requested scope in the same turn. Ask only for a material user choice or separately authorized action. Repository instructions outrank personal skills.'
 
-if [[ ! -r "$STANDARDS" ]]; then
-  python3 -c 'import json,sys; print(json.dumps({"additional_context":sys.argv[1]}))' "$PRIORITY"
-  exit 0
-fi
-
-python3 - "$PRIORITY" "$STANDARDS" <<'PY'
+python3 - "$PRIORITY" "${HOME}/.agent-kit/AGENTS.md" "${HOME}/ai-standards/AGENTS.md" <<'PY'
 import json, sys
 from pathlib import Path
-priority, standards = sys.argv[1], sys.argv[2]
-body = Path(standards).read_text()
-print(json.dumps({"additional_context": priority + "\n\n" + body}))
+priority, *paths = sys.argv[1:]
+parts = [priority]
+for path in paths:
+    try:
+        parts.append(Path(path).read_text())
+    except OSError:
+        pass
+print(json.dumps({"additional_context": "\n\n".join(parts)}))
 PY
 exit 0

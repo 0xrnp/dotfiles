@@ -109,4 +109,4 @@ For a topic Rudra is studying, offer in one line to save the explanation as a
 note under `~/Obsidian/Learning/<area>/`, with Mermaid diagrams and
 `[[wikilinks]]` to related notes. Write it only when Rudra asks, then give
 the `obsidian://open?vault=Obsidian&file=<path>` link and open it only if
-asked. The notes rules in `AGENTS.md` apply.
+asked. Follow `notes-placement`.

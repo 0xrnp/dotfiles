@@ -23,7 +23,10 @@ If this is `homes-api-app`, also follow that repo's `.cursor/skills` and `.curso
 
 - Controllers thin. Business logic in `src/services/`. Models/enums/interfaces stay where the repo already puts them.
 - Mobile vs web: `src/controllers/mobile` and `src/controllers/web` (and matching services). Do not mix.
-- **Tenant:** non-public data is scoped by `project` (usually `req.headers.project`). Do not add a query or write that skips it.
+- **Tenant:** non-public data is scoped by `project` (usually `req.headers.project`). Do not add a query or write that skips it. A client object spread after `project` deletes the tenant scope. The one exception is a query whose sole purpose is finding duplicate groups across projects: group by `project` and return only project IDs, record IDs, and non-sensitive fields needed for remediation.
+- TypeScript: the API sets `"strict": true` but turns off `strictNullChecks`, `noImplicitAny`, and `useUnknownInCatchVariables`. Do not flip those flags unless the task asks; write touched code as if they were on.
+- Models live in `src/models/`; neighbor models are the spec. Do not add a collection for data that belongs on an existing document.
+- Background work uses BullMQ/Redis, SQS, Razorpay webhooks, and Socket.IO; detect which one a flow uses before changing it.
 - Auth/permission middleware stays on. Do not suggest bypasses.
 - Errors: keep the existing status codes and body shape. No silent `catch` that returns success.
 - Tests: Mocha, focused, next to the existing `test/` layout. Not endless smoke. High-risk (auth, payments, tenant) needs an explicit risk note if you cannot run tests.
@@ -47,4 +50,4 @@ If this is `homes-api-app`, also follow that repo's `.cursor/skills` and `.curso
 
 - API: targeted Mocha or `lint:check` on touched files when that is what the task needs. Quote the command you ran.
 - Web: targeted test or `ng`/existing script if the module has it. Otherwise say exactly what you could not run.
-- Do not claim production or staging deploy unless Rudra asked and you ran it.
+- Do not claim production or staging deploy unless the user asked and you ran it.
