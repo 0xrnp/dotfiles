@@ -2,6 +2,10 @@
 #   claude                 default account (~/.claude)
 #   claude <name> [args]   account in ~/.claude-profiles/<name>
 #   claude-profile add <name> [--api-key] | list | key <name> | rm <name>
+#
+# An API-key profile can also have a .env file with extra environment for
+# gateways, e.g. ANTHROPIC_BASE_URL and ANTHROPIC_MODEL for OpenRouter. It is
+# sourced in a subshell, so it never leaks into the interactive shell.
 
 CLAUDE_PROFILES_DIR="$HOME/.claude-profiles"
 
@@ -24,8 +28,17 @@ claude() {
       # that Claude passes to Bash tool commands and hooks.
       # Profile names are [a-z0-9-], so the command needs no quoting inside JSON.
       local helper="security find-generic-password -a $USER -s $(_claude_profile_service $name) -w"
-      CLAUDE_CONFIG_DIR=$dir command env -u ANTHROPIC_API_KEY claude \
-        --settings "{\"apiKeyHelper\": \"$helper\"}" "$@"
+      local settings="{\"apiKeyHelper\": \"$helper\"}"
+      # An optional picker.json (a "modelPicker" lineup) limits /model to those
+      # rows for this profile only, without touching the shared settings.json.
+      if [[ -f $dir/picker.json ]]; then
+        settings=$(jq -c --arg h "$helper" '. + {apiKeyHelper: $h}' "$dir/picker.json") || return 1
+      fi
+      (
+        set -a; [[ -f $dir/.env ]] && source "$dir/.env"; set +a
+        CLAUDE_CONFIG_DIR=$dir command env -u ANTHROPIC_API_KEY claude \
+          --settings "$settings" "$@"
+      )
     else
       CLAUDE_CONFIG_DIR=$dir command env -u ANTHROPIC_API_KEY claude "$@"
     fi
