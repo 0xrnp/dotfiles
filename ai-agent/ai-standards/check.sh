@@ -113,6 +113,12 @@ for target in (home / ".codex" / "AGENTS.md", home / ".grok" / "AGENTS.md"):
     assert not target.is_symlink() and target.read_text() == core, (
         f"{target} is missing or stale; run bootstrap.sh"
     )
+# Each Claude profile must load the shared CLAUDE.md, or its sessions get no policy.
+shared_claude_md = (home / ".claude" / "CLAUDE.md").resolve()
+for profile_md in sorted((home / ".claude-profiles").glob("*/CLAUDE.md")):
+    assert profile_md.resolve() == shared_claude_md, (
+        f"{profile_md} does not link to ~/.claude/CLAUDE.md, so that profile loads no policy"
+    )
 for required in (
     "Checkout placement",
     "Plan, then implement",
