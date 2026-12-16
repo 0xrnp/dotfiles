@@ -1,0 +1,23 @@
+#!/bin/sh
+# $EDITOR wrapper. Inside a Neovim :terminal ($NVIM is its socket) open the file in the
+# parent Neovim and block until its buffer is wiped, so `git commit` still waits for the
+# message. Elsewhere run plain nvim. Neovim has no --remote-wait, hence the signal file.
+if [ -z "$NVIM" ] || [ "$#" -eq 0 ]; then
+  exec nvim "$@"
+fi
+
+for last; do :; done
+case "$last" in
+/*) file=$last ;;
+*) file=$PWD/$last ;;
+esac
+
+signal=$(mktemp -u "${TMPDIR:-/tmp}/nvim-edit.XXXXXX")
+trap 'rm -f "$signal"' EXIT INT TERM
+
+nvim --server "$NVIM" --remote-tab "$@" || exit 1
+nvim --server "$NVIM" --remote-expr "luaeval('(function(a) local b = vim.fn.bufnr(a[1]); vim.bo[b].bufhidden = \"wipe\"; vim.api.nvim_create_autocmd(\"BufWipeout\", { buffer = b, once = true, callback = function() io.open(a[2], \"w\"):close() end }) return 1 end)(_A)', ['$file', '$signal'])" >/dev/null || exit 1
+
+while [ ! -e "$signal" ]; do
+  sleep 0.2
+done
