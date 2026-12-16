@@ -28,7 +28,6 @@ My personal dotfiles for macOS, managed with [GNU Stow](https://www.gnu.org/soft
 | `swiftpm` | Swift package manager |
 | `yazi` | File manager |
 | `zed` | Zed editor |
-| `zellij` | Terminal multiplexer |
 
 ## Fresh Mac Setup
 
@@ -47,7 +46,7 @@ brew install stow git zsh
 ### 3. Install your tools
 
 ```bash
-brew install neovim lazygit git-delta yazi eza bat btop htop atuin zellij
+brew install neovim lazygit git-delta yazi eza bat btop htop atuin
 brew install RizRiyz/luvus/luvus
 brew install --cask ghostty zed cursor aerospace raycast
 ```
@@ -86,7 +85,7 @@ git clone git@github-personal:0xrnp/dotfiles.git ~/dotfiles
 ```bash
 cd ~/dotfiles
 
-for tool in aerospace ai-agent atuin bat borders btop cursor eza flutter git ghostty htop jgit lazygit luvus nvim raycast sketchybar swiftpm yazi zed zellij; do
+for tool in aerospace ai-agent atuin bat borders btop cursor eza flutter git ghostty htop jgit lazygit luvus nvim raycast sketchybar swiftpm yazi zed; do
   stow --adopt --target="$HOME" "$tool"
 done
 ```
@@ -145,7 +144,7 @@ git push
 cd ~/dotfiles
 git pull
 
-for tool in aerospace ai-agent atuin bat borders btop cursor eza flutter git ghostty htop jgit lazygit luvus nvim raycast sketchybar swiftpm yazi zed zellij; do
+for tool in aerospace ai-agent atuin bat borders btop cursor eza flutter git ghostty htop jgit lazygit luvus nvim raycast sketchybar swiftpm yazi zed; do
   stow --adopt --target="$HOME" "$tool"
 done
 ```

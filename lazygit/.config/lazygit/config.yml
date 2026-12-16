@@ -1,3 +1,5 @@
+os:
+  editPreset: nvim-remote
 git:
   diffRenderers:
     - colorArg: always

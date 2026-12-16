@@ -6,3 +6,13 @@
 	navigate = true
 	line-numbers = true
 	syntax-theme = Catppuccin Mocha
+[merge]
+	tool = nvimdiff
+	conflictstyle = zdiff3
+[mergetool]
+	keepBackup = false
+[fetch]
+	prune = true
+[diff]
+	algorithm = histogram
+	colorMoved = default

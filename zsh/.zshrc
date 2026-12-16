@@ -1,21 +1,24 @@
 # Hardcode Homebrew prefix to avoid expensive $(brew --prefix) lookups
 export HOMEBREW_PREFIX="/opt/homebrew"
 eval "$($HOMEBREW_PREFIX/bin/brew shellenv zsh)"
+# .zprofile and installers prepend the same dirs again; keep only the first copy.
+typeset -U path PATH
 
 # Environment Variables
-export EDITOR=nvim
-export VISUAL=nvim
+export EDITOR=nvim-edit
+export VISUAL=nvim-edit
+export MANPAGER="nvim +Man!"
+export MANWIDTH=999
 export XDG_CONFIG_HOME="$HOME/.config"
 unset LS_COLORS  # Let eza use its own theme.yml
 
 # Fast PATH extensions
-export PATH="$HOME/.local/bin:/Users/rudranarayan/.antigravity/antigravity/bin:$HOME/.pub-cache/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.antigravity/antigravity/bin:$HOME/.pub-cache/bin:$PATH"
 
 # --- Aliases ---
 alias lg="lazygit"
 alias ld="lazydocker"
 alias dc="docker compose"
-alias zl="zellij attach -c"
 alias cft="cloudflared tunnel"
 alias ls="eza --icons --group-directories-first"
 alias l="eza --icons --long --group-directories-first --header --git"
@@ -73,8 +76,15 @@ alias tfclean="rm -rf .terraform .terraform.lock.hcl"
 # Editor + FZF pickers
 alias vim=nvim
 alias vi=nvim
-alias ff='nvim $(fzf -m --preview="bat --color=always {}")'
-alias tvf='nvim $(tv files)'
+# (f) splits on newlines only, so names with spaces survive; a cancelled pick opens nothing.
+ff() {
+  local files=(${(f)"$(fzf -m --preview='bat --color=always {}')"})
+  (( $#files )) && nvim "${files[@]}"
+}
+tvf() {
+  local files=(${(f)"$(tv files)"})
+  (( $#files )) && nvim "${files[@]}"
+}
 alias tx=tmux
 export DOCKER_BUILDKIT=1
 export COMPOSE_DOCKER_CLI_BUILD=1
@@ -94,18 +104,6 @@ eval "$(atuin init zsh)"
 # 4. mise — Node + Python only. Flutter stays on FVM; Rust on rustup.
 eval "$(/Users/rudranarayan/.local/bin/mise activate zsh)"
 
-# Old nvm lazy-load kept commented in case you need a one-off fallback:
-# export NVM_DIR="$HOME/.nvm"
-# nvm() {
-#     unset -f nvm node npm npx yarn
-#     [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
-#     [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
-#     nvm "$@"
-# }
-# node() { unset -f nvm node npm npx; [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"; node "$@"; }
-# npm() { unset -f nvm node npm npx; [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"; npm "$@"; }
-# npx() { unset -f nvm node npm npx; [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"; npx "$@"; }
-
 # 5. Zsh Autosuggestions (Using hardcoded Homebrew path)
 source "$HOMEBREW_PREFIX/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
 
@@ -119,20 +117,20 @@ export FZF_DEFAULT_OPTS="\
 --color=border:#6C7086,label:#CDD6F4"
 source <(fzf --zsh)
 
-# 7. Completions (Optimized lookup)
-# FPATH=$HOMEBREW_PREFIX/share/zsh-completions:$FPATH
-# autoload -Uz compinit
-# compinit -d "$XDG_CONFIG_HOME/zsh/zcompdump-$ZSH_VERSION" # Saves the dump file away from home root
-
-# 7. Completions (Optimized lookup & 24hr cache)
+# 7. Completions: full rebuild at most once a day, otherwise load the dump as is (-C).
 FPATH=$HOMEBREW_PREFIX/share/zsh-completions:$FPATH
 autoload -Uz compinit
-# Only rebuild zcompdump once a day
-if [[ -n "$XDG_CONFIG_HOME/zsh/zcompdump-$ZSH_VERSION"(#qN.mh+24) ]]; then
-  compinit -d "$XDG_CONFIG_HOME/zsh/zcompdump-$ZSH_VERSION"
+_zcompdump="$XDG_CONFIG_HOME/zsh/zcompdump-$ZSH_VERSION"
+[[ -d ${_zcompdump:h} ]] || mkdir -p ${_zcompdump:h}
+# A glob qualifier, so it must expand as an array: inside [[ ]] it would stay a literal string.
+_zcompdump_stale=($_zcompdump(N.mh+24))
+if [[ ! -s $_zcompdump || -n $_zcompdump_stale ]]; then
+  compinit -d "$_zcompdump"
+  touch "$_zcompdump"
 else
-  compinit -C -d "$XDG_CONFIG_HOME/zsh/zcompdump-$ZSH_VERSION"
+  compinit -C -d "$_zcompdump"
 fi
+unset _zcompdump _zcompdump_stale
 
 # --- Functions & Multiplexers ---
 
@@ -145,13 +143,6 @@ function y() {
     fi
     rm -f -- "$tmp"
 }
-
-# Auto-start Zellij when inside Ghostty (Keep this at the very bottom)
-# if [[ -n "$GHOSTTY_RESOURCES_DIR" ]] && [[ -z "$ZELLIJ" ]]; then
-#     export ZELLIJ_AUTO_ATTACH=true
-#     export ZELLIJ_AUTO_EXIT=true
-#     exec zellij attach -c
-# fi
 
 # fastfetch (Run if launched in Ghostty or Alacritty)
 if [[ -n "$GHOSTTY_RESOURCES_DIR" || -n "$ALACRITTY_WINDOW_ID" ]]; then
@@ -168,15 +159,17 @@ export AWS_PROFILE=homes-developer-737866084260
 # Homes workspace: new app, backend and old app in one Zed window
 alias homes-ws="zed ~/workspace/homes-ecosystem ~/workspace/homes/homes-api-app ~/workspace/homes/resident-mobile-app"
 
-# Added by Antigravity CLI installer
-export PATH="/Users/rudranarayan/.local/bin:$PATH"
+# Keep ~/.local/bin ahead of mise's node dir, as before (both have pnpm). With typeset -U
+# this moves the entry to the front instead of adding a second copy.
+path=($HOME/.local/bin $path)
 export PATH=$PATH:$HOME/.maestro/bin
 
 
 # Named Claude Code accounts: claude <profile>, claude-profile add|list|key|rm
 source "$HOME/dotfiles/zsh/claude-profiles.zsh"
 
-# md: open markdown in Obsidian when it lives in the vault (or a linked Repos/ docs folder), else in Zed.
+# md: open markdown in Obsidian when it lives in the vault (or a linked Repos/ or Agents/ folder), else in Zed.
+# Keep in step with nvim lua/config/obsidian.lua.
 md() {
   local vault="$HOME/Obsidian" f rel l t
   if (( $# == 0 )); then open "obsidian://open?vault=Obsidian&file=Home"; return; fi
@@ -185,9 +178,9 @@ md() {
     if [[ $f == $vault/* ]]; then
       rel=${f#$vault/}
     else
-      for l in $vault/Repos/*(N@); do
+      for l in $vault/{Repos,Agents}/*(N@); do
         t=${l:A}
-        if [[ $f == $t || $f == $t/* ]]; then rel="Repos/${l:t}${f#$t}"; break; fi
+        if [[ $f == $t || $f == $t/* ]]; then rel="${l:h:t}/${l:t}${f#$t}"; break; fi
       done
     fi
     if [[ -n $rel ]]; then
