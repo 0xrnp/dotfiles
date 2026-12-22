@@ -18,7 +18,7 @@ what is personal.
 | `~/ai-standards/AGENTS.md` | Personal overlay: decisions, communication, tools, notes, mobile |
 | `~/.agents/skills/` | Agent Skills: kit skills link to agent-kit, personal ones to this package |
 | `~/.claude/skills/` | Native discovery links to the same skills |
-| `~/.claude/agents/` | Subagents from agent-kit (reviewers, `bug-investigator`, `test-writer`, `check-runner`, `web-researcher`, `quick-fixer`, `disk-cleaner`), shared into every profile |
+| `~/.claude/agents/` | Subagents from agent-kit (reviewers including `ui-reviewer`, `bug-investigator`, `test-writer`, `check-runner`, `web-researcher`, `quick-fixer`, `disk-cleaner`), shared into every profile |
 | `~/.cursor/hooks.json` | Cursor enforcement, RTK rewrite, and context injection |
 | `~/.claude/CLAUDE.md` | Claude import and skill routing |
 | `~/.claude/RTK.md` | Claude RTK awareness imported by `CLAUDE.md` |

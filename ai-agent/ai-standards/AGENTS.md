@@ -29,6 +29,14 @@ recovery, observability, and rollout behavior. Explain one useful tradeoff or
 invariant when it helps Rudra understand the decision; avoid a tutorial for
 every edit.
 
+## UI work
+
+ASBL screens in React or React Native use the Forge design system, landing pages
+included: load the `asbl-forge` skill, or read the installed `@asbl/forge` types
+when the host lacks it, and never hand-make a control Forge has. Forge has no
+Angular build, so Angular apps keep their own components. Use `frontend-design`
+for everything else, such as personal projects and prototypes.
+
 ## Understand first
 
 Rudra stays on top of the work and is learning while doing it. Before a
