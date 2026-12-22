@@ -24,14 +24,11 @@ from `@asbl/forge`; a missing component is an upstream request.
 ## Ticket
 
 - If the user gives an ID (`EREV-831`, `INS-10`, …), use it in the branch name.
-- Before **branch / commit / PR** on a Homes repo: ask once for a ticket ID. Wait if they skip.
+- Before **branch / commit / PR** on a Homes repo: ask once for a ticket ID. If the user says there is none, proceed without one.
 - When there is no ticket, commits carry no marker. Never write `NO TICKET`.
 - File edits within the requested scope may proceed without a ticket.
 - Never create a Linear issue yourself. Linear MCP: only after it is authenticated; otherwise the ticket ID comes from chat.
 - Comment/update Linear only when the user asks.
-
-Ask for a ticket ID before creating a branch, commit, or PR. A user who says
-there is no ticket may proceed without one; no control token is required.
 
 ## Branch
 

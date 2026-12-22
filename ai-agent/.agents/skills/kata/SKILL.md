@@ -1,6 +1,9 @@
 ---
 name: kata
-description: Set a small practice exercise with failing tests (Rust, Go, TypeScript, SQL, or a distributed-systems pattern), give hints instead of answers, and review Rudra's solution. Use when Rudra asks to practice, drill, get an exercise, or check a solution they wrote while learning.
+description: >-
+  Set a small practice exercise with failing tests, give hints instead of
+  answers, and review Rudra's solution. Use when Rudra asks to practice, drill,
+  or get an exercise.
 ---
 
 # Kata

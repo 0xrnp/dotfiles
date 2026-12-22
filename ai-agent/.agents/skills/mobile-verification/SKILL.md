@@ -1,6 +1,9 @@
 ---
 name: mobile-verification
-description: Run a mobile app on a simulator or emulator with the lazymobile tools to see a change working, or to check the screen, logs, and crash report when an app crashes or misbehaves. Use for Flutter, React Native, or Expo changes that should be seen running.
+description: >-
+  Run a mobile app on a simulator or emulator with the lazymobile tools. Use to
+  see a Flutter, React Native, or Expo change working, or when an app crashes or
+  misbehaves on a device.
 ---
 
 # Mobile verification

@@ -1,6 +1,8 @@
 ---
 name: nvim-help
-description: Answer "how do I ... in Neovim" or "what does this key do" from Rudra's actual LazyVim config, and regenerate the keymap cheatsheet note. Use for Neovim shortcuts, keymaps, motions, plugins, or which-key questions. Rudra is a Neovim beginner.
+description: >-
+  Answer Neovim shortcut, keymap, motion, and plugin questions from Rudra's
+  actual LazyVim config, and regenerate the keymap cheatsheet note.
 ---
 
 # Neovim help

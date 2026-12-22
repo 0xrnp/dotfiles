@@ -4,8 +4,8 @@ Follow the core standards (`~/.agent-kit/AGENTS.md`) and personal standards
 (`~/ai-standards/AGENTS.md`). A session-start hook injects both; read them
 only if they are not already in context.
 
-For non-question work when no skill was named, read
-`~/.agents/skills/using-skill-guide/SKILL.md` and load only relevant skills.
+Load a skill when its description matches the work. When several could apply,
+read `~/.agents/skills/using-skill-guide/SKILL.md`.
 
 Repository instructions outrank personal skills. Questions are read-only.
 For non-trivial changes, present a file-level plan and proceed in the same

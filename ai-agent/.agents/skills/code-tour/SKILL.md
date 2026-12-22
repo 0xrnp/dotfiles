@@ -1,6 +1,9 @@
 ---
 name: code-tour
-description: Walk Rudra through one real flow in a codebase end to end (a request, job, event, or screen) to learn how the system works, with file:line stops, a diagram, and questions that check understanding. Read-only. Use when Rudra asks to understand, onboard onto, or learn how a feature or service works, not to change it.
+description: >-
+  Walk Rudra through one real flow in a codebase (request, job, event, or
+  screen) with file:line stops and a diagram. Read-only. Use to understand or
+  onboard onto a feature or service, not to change it.
 ---
 
 # Code tour

@@ -128,7 +128,6 @@ for required in (
     "Scope and impact",
     "Commits",
     "Pull requests",
-    "No special token or final-line syntax is needed",
     "Waiting to commit with the message above.",
     "Waiting to open the PR with the title/body above.",
     "Waiting to post N inline comment(s) on",
@@ -137,6 +136,8 @@ for required in (
 assert "gooo" not in core
 assert "last non-empty line" not in core
 
+# Every skill in the kit must be linked, so a pulled kit that was not reinstalled fails here.
+required_skills |= {path.parent.name for path in (home / ".agent-kit" / "skills").glob("*/SKILL.md")}
 found = {path.parent.name for path in skills.glob("*/SKILL.md")}
 assert not required_skills - found, f"missing skills: {sorted(required_skills - found)}"
 for path in [

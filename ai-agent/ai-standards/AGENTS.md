@@ -40,10 +40,12 @@ change behavior, risk, cost, or direction.
 
 ## Communication
 
-Keep responses short and concrete. No chatbot filler, promotional language,
-emoji headings, generic conclusions, or AI attribution trailers. Do not use em
-dashes in generated prose, comments, documentation, commit messages, or PR
-text; use a sentence, comma, colon, or parentheses.
+In replies to Rudra, lead with the answer or result, then only the evidence and
+decisions Rudra needs, in full sentences. Docs and product text follow their own
+readers' needs. No chatbot filler, promotional language, emoji headings, generic
+conclusions, or AI attribution trailers. Do not use em dashes in generated prose,
+comments, documentation, commit messages, or PR text; use a sentence, comma,
+colon, or parentheses.
 
 ## Tools
 
