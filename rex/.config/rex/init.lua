@@ -51,3 +51,50 @@ rex.action{
   end,
 }
 rex.bind("cmd+;>c", "resume_agent")
+
+-- cmd+g opens lazygit in a split beside the focused pane, shift+cmd+g in a new
+-- tab. Both start in the directory of the program running in that pane, and
+-- close when lazygit quits. These replace the app's Find Next / Find Previous.
+local function lazygit_layout(ctx)
+  local proc, err = rex.block.call("com.superlogical.terminal", "process", {
+    block_id = ctx.block_id,
+  })
+  if err ~= nil then error(err, 0) end
+  local cwd = proc.foreground and proc.foreground.cwd
+  if cwd == nil then error("cannot tell which directory this pane is in", 0) end
+  return rex.layout.block{
+    flavor  = "com.superlogical.terminal.shell",
+    -- interactive reads .zshrc, which sets XDG_CONFIG_HOME (where lazygit's
+    -- config is) and EDITOR.
+    options = { command = { "lazygit" }, cwd = cwd, interactive = true },
+  }
+end
+
+rex.action{
+  title = "Lazygit in split",
+  name  = "lazygit_split",
+  run   = function(ctx)
+    local _, err = rex.session.new_split{
+      anchor_id = ctx.block_id,
+      direction = "horizontal",
+      side      = "after",
+      focus     = true,
+      layout    = lazygit_layout(ctx),
+    }
+    if err ~= nil then error(err, 0) end
+  end,
+}
+rex.bind("cmd+g", "lazygit_split")
+
+rex.action{
+  title = "Lazygit in new tab",
+  name  = "lazygit_tab",
+  run   = function(ctx)
+    local _, err = rex.session.new_window{
+      window_label = "lazygit",
+      layout       = lazygit_layout(ctx),
+    }
+    if err ~= nil then error(err, 0) end
+  end,
+}
+rex.bind("shift+cmd+g", "lazygit_tab")
