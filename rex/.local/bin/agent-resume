@@ -21,43 +21,67 @@ select_in_apps() {
       done
 }
 
-# One saved session as a tab-separated row, or nothing when the agent no longer
-# has it (never prompted, or its data was deleted).
+# Saved sessions as tab-separated rows, newest first. Sessions the agent no
+# longer has (never prompted, or data deleted) are left out.
 # Fields: date, agent, title, short cwd, id, cwd
-row() {
-  local agent="$1" id="$2" cwd="$3" path mtime title tilde='~'
-  case "$agent" in
-    claude)
-      path="$(compgen -G "$HOME/.claude/projects/*/$id.jsonl" | head -n1)"
-      [ -n "$path" ] || return 0
-      title="$(grep -a '"type":"ai-title"' "$path" | tail -n1 | jq -r '.aiTitle // empty' 2>/dev/null)"
-      if [ -z "$title" ]; then
-        title="$(grep -a -m1 '"type":"user"' "$path" \
-          | jq -r '.message.content | if type=="array" then (map(select(.type=="text").text) | join(" ")) else . end' 2>/dev/null \
-          | tr '\n\t' '  ' | cut -c1-80)"
-      fi
-      ;;
-    cursor)
-      path="$(compgen -G "$HOME/.cursor/chats/*/$id/store.db" | head -n1)"
-      [ -n "$path" ] || return 0
-      title="$(sqlite3 "$path" 'select value from meta limit 1' 2>/dev/null | xxd -r -p 2>/dev/null | jq -r '.name // empty' 2>/dev/null)"
-      [ "$title" != "New Agent" ] || title=""
-      ;;
-    *) return 0 ;;
-  esac
-  mtime="$(stat -f %m "$path")"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$mtime" "$agent" "$(printf "%-48.48s" "${title:-untitled}")" "${cwd/#$HOME/$tilde}" "$id" "$cwd"
-}
-
-# Rows sorted newest first, with the date column formatted for display.
+# Every lookup handles all sessions in one process: transcripts add up to
+# hundreds of MB, and a few processes per session made the picker take seconds.
 rows() {
   [ -s "$file" ] || return 0
-  jq -r '.[] | [.agent, .id, .cwd] | @tsv' "$file" \
-    | while IFS=$'\t' read -r agent id cwd; do row "$agent" "$id" "$cwd"; done \
-    | sort -rn \
-    | while IFS=$'\t' read -r mtime rest; do
-        printf '%s\t%s\n' "$(date -r "$mtime" '+%a %d %b %H:%M')" "$rest"
-      done
+  local ids path id claude=() cursor=()
+  ids=" $(jq -r '.[].id' "$file" | tr '\n' ' ') "
+  for path in "$HOME"/.claude/projects/*/*.jsonl; do
+    id="${path##*/}"; id="${id%.jsonl}"
+    case "$ids" in *" $id "*) claude+=("$path") ;; esac
+  done
+  for path in "$HOME"/.cursor/chats/*/*/store.db; do
+    id="${path%/store.db}"; id="${id##*/}"
+    case "$ids" in *" $id "*) cursor+=("$path") ;; esac
+  done
+  [ $((${#claude[@]} + ${#cursor[@]})) -gt 0 ] || return 0
+
+  # /dev/null keeps rg from searching the current folder when there are no paths.
+  jq -rn --arg home "$HOME" --slurpfile saved "$file" \
+    --rawfile stats <(stat -L -f '%m %N' ${claude[@]+"${claude[@]}"} ${cursor[@]+"${cursor[@]}"}) \
+    --rawfile titles <(rg --no-config -aHN --no-heading --color=never '"type":"ai-title"' /dev/null ${claude[@]+"${claude[@]}"}) \
+    --rawfile prompts <(rg --no-config -aHN --no-heading --color=never -m1 '"type":"user"' /dev/null ${claude[@]+"${claude[@]}"}) \
+    --rawfile chats <(
+      for path in ${cursor[@]+"${cursor[@]}"}; do
+        printf ".open '%s'\nselect '%s:' || cast(unhex(value) as text) from meta limit 1;\n" "$path" "$path"
+      done | sqlite3 -batch 2>/dev/null
+    ) '
+    # "path:{json}" lines as {path: json}. The last line for a path wins.
+    def by_path:
+      reduce (split("\n")[] | select(contains(":{"))) as $line ({};
+        ($line | split(":{")[0]) as $path
+        | .[$path] = ($line[($path | length) + 1:] | fromjson? // {}));
+    def prompt_text:
+      .message.content
+      | if type == "array" then map(select(.type == "text").text) | join(" ") else . // "" end;
+
+    ($titles | by_path) as $titles
+    | ($prompts | by_path) as $prompts
+    | ($chats | by_path) as $chats
+    | (reduce ($stats | split("\n")[] | select(. != "")) as $line ({};
+        ($line | split(" ")[0]) as $mtime
+        | $line[($mtime | length) + 1:] as $path
+        | (if $path | endswith("/store.db") then "cursor " + ($path | split("/")[-2])
+           else "claude " + ($path | split("/")[-1] | rtrimstr(".jsonl")) end) as $key
+        | .[$key] //= {mtime: ($mtime | tonumber), path: $path})) as $found
+    | [ $saved[0][]
+        | . as $s
+        | $found["\(.agent) \(.id)"] // empty
+        | (if $s.agent == "claude" then
+             ($titles[.path].aiTitle // "") as $t
+             | if $t != "" then $t else ($prompts[.path] // {} | prompt_text) end
+           else $chats[.path].name // "" | if . == "New Agent" then "" else . end
+           end | gsub("[\n\t]"; " ") | if . == "" then "untitled" else . end) as $title
+        | {mtime, s: $s, title: ($title + " " * 48)[:48]} ]
+    | sort_by(-.mtime)[]
+    | [ (.mtime | strflocaltime("%a %d %b %H:%M")), .s.agent, .title,
+        (.s.cwd | if startswith($home) then "~" + .[($home | length):] else . end),
+        .s.id, .s.cwd ]
+    | join("\t")'
 }
 
 # Shell command that resumes a session in its folder.
@@ -98,9 +122,10 @@ case "${1:-}" in
     ;;
 esac
 
-[ -n "$(rows)" ] || { echo "No saved sessions yet. They are saved when Claude or Cursor starts."; sleep 3; exit 0; }
+list="$(rows)"
+[ -n "$list" ] || { echo "No saved sessions yet. They are saved when Claude or Cursor starts."; sleep 3; exit 0; }
 
-picked="$(rows | fzf --multi --delimiter=$'\t' --with-nth=1,2,3,4,5 --tabstop=12 --prompt 'resume> ' \
+picked="$(printf '%s\n' "$list" | fzf --multi --delimiter=$'\t' --with-nth=1,2,3,4,5 --tabstop=12 --prompt 'resume> ' \
   --bind "ctrl-d:execute-silent($self rm {+5})+reload($self --rows)+change-header(Removed from the list)" \
   --bind "ctrl-y:execute-silent(printf %s {5} | pbcopy)+change-header(Copied session id)" \
   --bind "ctrl-o:execute-silent($self cmd {2} {5} {6} | pbcopy)+change-header(Copied cd + resume command)" \
