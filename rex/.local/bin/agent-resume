@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pick saved Claude Code / Cursor CLI sessions and reopen them.
+# Pick saved Claude Code / Cursor CLI sessions and reopen them. Claude sessions
+# reopen under the profile (claude-profiles.zsh) whose account owns them.
 #   agent-resume              picker (Enter resume, Tab multi-select, ctrl-d remove)
 #   agent-resume --tab SESSION  open the picker as a new Rex tab and show it
 #   agent-resume ls           list saved sessions
@@ -10,6 +11,7 @@ self="${BASH_SOURCE[0]}"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/agent-resume"
 file="$state_dir/sessions.json"
 lock="$state_dir/.lock"
+profiles_dir="$HOME/.claude-profiles"
 
 # Select a window in every Rex app: each app keeps its own view and does not
 # follow the server's active window.
@@ -23,16 +25,31 @@ select_in_apps() {
 
 # Saved sessions as tab-separated rows, newest first. Sessions the agent no
 # longer has (never prompted, or data deleted) are left out.
-# Fields: date, agent, title, short cwd, id, cwd
+# Fields: date, agent, profile, title, short cwd, id, cwd
+#
+# Claude refuses to continue a session under another account, so the profile
+# matters. A profile with its own projects folder owns what is in it. Profiles
+# that share ~/.claude/projects are told apart by the account in the
+# transcript's last session-owner record, then by the profile
+# agent-session-record saw (API keys have no account).
 # Every lookup handles all sessions in one process: transcripts add up to
 # hundreds of MB, and a few processes per session made the picker take seconds.
 rows() {
   [ -s "$file" ] || return 0
-  local ids path id claude=() cursor=()
+  local ids path id dir claude=() cursor=() projects=("$HOME/.claude/projects") configs=() names=default
+  for dir in "$profiles_dir"/*/; do
+    names+=" $(basename "$dir")"
+    [ -L "${dir}projects" ] || projects+=("${dir}projects")
+  done
+  for path in "$HOME/.claude.json" "$profiles_dir"/*/.claude.json; do
+    [ ! -f "$path" ] || configs+=("$path")
+  done
   ids=" $(jq -r '.[].id' "$file" | tr '\n' ' ') "
-  for path in "$HOME"/.claude/projects/*/*.jsonl; do
-    id="${path##*/}"; id="${id%.jsonl}"
-    case "$ids" in *" $id "*) claude+=("$path") ;; esac
+  for dir in "${projects[@]}"; do
+    for path in "$dir"/*/*.jsonl; do
+      id="${path##*/}"; id="${id%.jsonl}"
+      case "$ids" in *" $id "*) claude+=("$path") ;; esac
+    done
   done
   for path in "$HOME"/.cursor/chats/*/*/store.db; do
     id="${path%/store.db}"; id="${id##*/}"
@@ -41,7 +58,14 @@ rows() {
   [ $((${#claude[@]} + ${#cursor[@]})) -gt 0 ] || return 0
 
   # /dev/null keeps rg from searching the current folder when there are no paths.
-  jq -rn --arg home "$HOME" --slurpfile saved "$file" \
+  jq -rn --arg home "$HOME" --arg profiles "$profiles_dir/" --arg names "$names" --slurpfile saved "$file" \
+    --slurpfile logins <(
+      # One jq per file, so a broken config only loses its own profile.
+      for path in ${configs[@]+"${configs[@]}"}; do
+        jq -c '{path: input_filename, account: .oauthAccount.accountUuid, org: .oauthAccount.organizationUuid}' "$path"
+      done
+    ) \
+    --rawfile owners <(rg --no-config -aHN --no-heading --color=never '^\{"type":"session-owner"' /dev/null ${claude[@]+"${claude[@]}"}) \
     --rawfile stats <(stat -L -f '%m %N' ${claude[@]+"${claude[@]}"} ${cursor[@]+"${cursor[@]}"}) \
     --rawfile titles <(rg --no-config -aHN --no-heading --color=never '"type":"ai-title"' /dev/null ${claude[@]+"${claude[@]}"}) \
     --rawfile prompts <(rg --no-config -aHN --no-heading --color=never -m1 '"type":"user"' /dev/null ${claude[@]+"${claude[@]}"}) \
@@ -59,7 +83,14 @@ rows() {
       .message.content
       | if type == "array" then map(select(.type == "text").text) | join(" ") else . // "" end;
 
-    ($titles | by_path) as $titles
+    # Profile folder a path is in, or null for ~/.claude.
+    def profile_of:
+      if startswith($profiles) then .[($profiles | length):] | split("/")[0] else null end;
+
+    [ $logins[] | select(.account != null)
+      | {profile: (.path | profile_of // "default"), account: "\(.account) \(.org)"} ] as $logins
+    | ($owners | by_path) as $owners
+    | ($titles | by_path) as $titles
     | ($prompts | by_path) as $prompts
     | ($chats | by_path) as $chats
     | (reduce ($stats | split("\n")[] | select(. != "")) as $line ({};
@@ -67,7 +98,8 @@ rows() {
         | $line[($mtime | length) + 1:] as $path
         | (if $path | endswith("/store.db") then "cursor " + ($path | split("/")[-2])
            else "claude " + ($path | split("/")[-1] | rtrimstr(".jsonl")) end) as $key
-        | .[$key] //= {mtime: ($mtime | tonumber), path: $path})) as $found
+        | {mtime: ($mtime | tonumber), path: $path} as $new
+        | if (.[$key].mtime // 0) < $new.mtime then .[$key] = $new else . end)) as $found
     | [ $saved[0][]
         | . as $s
         | $found["\(.agent) \(.id)"] // empty
@@ -76,19 +108,29 @@ rows() {
              | if $t != "" then $t else ($prompts[.path] // {} | prompt_text) end
            else $chats[.path].name // "" | if . == "New Agent" then "" else . end
            end | gsub("[\n\t]"; " ") | if . == "" then "untitled" else . end) as $title
-        | {mtime, s: $s, title: ($title + " " * 48)[:48]} ]
+        # The recorded profile, unless it has been removed since.
+        | (if $names | split(" ") | any(. == $s.profile) then $s.profile else null end) as $recorded
+        | ($owners[.path] | "\(.accountUuid) \(.organizationUuid)") as $owner
+        | [$logins[] | select(.account == $owner) | .profile] as $owned_by
+        | (if $s.agent != "claude" then "-"
+           else (.path | profile_of)
+             // (if any($owned_by[]; . == $recorded) then $recorded else $owned_by[0] end)
+             // $recorded // "default" end) as $profile
+        | {mtime, s: $s, $profile, title: ($title + " " * 48)[:48]} ]
     | sort_by(-.mtime)[]
-    | [ (.mtime | strflocaltime("%a %d %b %H:%M")), .s.agent, .title,
+    | [ (.mtime | strflocaltime("%a %d %b %H:%M")), .s.agent, .profile, .title,
         (.s.cwd | if startswith($home) then "~" + .[($home | length):] else . end),
         .s.id, .s.cwd ]
     | join("\t")'
 }
 
 # Shell command that resumes a session in its folder.
+# Arguments: agent, profile, id, cwd
 resume_command() {
-  case "$1" in
-    claude) printf 'cd %q && claude --resume %s' "$3" "$2" ;;
-    cursor) printf 'cd %q && cursor-agent --resume %s' "$3" "$2" ;;
+  case "$1 $2" in
+    "claude default") printf 'cd %q && claude --resume %s' "$4" "$3" ;;
+    claude*) printf 'cd %q && claude %s --resume %s' "$4" "$2" "$3" ;;
+    cursor*) printf 'cd %q && cursor-agent --resume %s' "$4" "$3" ;;
   esac
 }
 
@@ -112,7 +154,7 @@ remove_ids() {
 
 case "${1:-}" in
   --rows) rows; exit 0 ;;
-  ls) rows | cut -f1-5; exit 0 ;;
+  ls) rows | cut -f1-6; exit 0 ;;
   rm) shift; remove_ids "$@"; exit 0 ;;
   cmd) shift; resume_command "$@"; exit 0 ;;
   --tab)
@@ -125,21 +167,23 @@ esac
 list="$(rows)"
 [ -n "$list" ] || { echo "No saved sessions yet. They are saved when Claude or Cursor starts."; sleep 3; exit 0; }
 
-picked="$(printf '%s\n' "$list" | fzf --multi --delimiter=$'\t' --with-nth=1,2,3,4,5 --tabstop=12 --prompt 'resume> ' \
-  --bind "ctrl-d:execute-silent($self rm {+5})+reload($self --rows)+change-header(Removed from the list)" \
-  --bind "ctrl-y:execute-silent(printf %s {5} | pbcopy)+change-header(Copied session id)" \
-  --bind "ctrl-o:execute-silent($self cmd {2} {5} {6} | pbcopy)+change-header(Copied cd + resume command)" \
+picked="$(printf '%s\n' "$list" | fzf --multi --delimiter=$'\t' --with-nth=1,2,3,4,5,6 --tabstop=12 --prompt 'resume> ' \
+  --bind "ctrl-d:execute-silent($self rm {+6})+reload($self --rows)+change-header(Removed from the list)" \
+  --bind "ctrl-y:execute-silent(printf %s {6} | pbcopy)+change-header(Copied session id)" \
+  --bind "ctrl-o:execute-silent($self cmd {2} {3} {6} {7} | pbcopy)+change-header(Copied cd + resume command)" \
   --header 'Enter: resume  Tab: select several  ctrl-d: remove from list  ctrl-y: copy id  ctrl-o: copy command')" || exit 0
 
 first_window=""
-while IFS=$'\t' read -r _ agent title _ id cwd; do
+while IFS=$'\t' read -r _ agent profile title _ id cwd; do
   [ -n "$id" ] || continue
   if [ ! -d "$cwd" ]; then
     echo "Skipping $id: $cwd no longer exists"; sleep 2; continue
   fi
-  case "$agent" in
-    claude) cmd=(claude --resume "$id") ;;
-    cursor) cmd=(cursor-agent --resume "$id") ;;
+  case "$agent $profile" in
+    "claude default") cmd=(env -u CLAUDE_CONFIG_DIR claude --resume "$id") ;;
+    # The claude function sets up the profile's login or API key.
+    claude*) cmd=(zsh -c 'source "$HOME/dotfiles/zsh/claude-profiles.zsh" && claude "$@"' claude "$profile" --resume "$id") ;;
+    cursor*) cmd=(cursor-agent --resume "$id") ;;
   esac
   if [ -n "${REX_SESSION:-}" ]; then
     window="$(rex window new -s "$REX_SESSION" "${title:0:24}" -c "$cwd" --focus=false --json -- "${cmd[@]}" | jq -r '.window_id')"

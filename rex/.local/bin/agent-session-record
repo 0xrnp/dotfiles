@@ -30,8 +30,14 @@ for _ in $(seq 40); do
   sleep 0.05
 done
 
+# Claude profile this session runs under (see claude-profiles.zsh).
+profile=default
+case "${CLAUDE_CONFIG_DIR:-}" in
+  "$HOME"/.claude-profiles/?*) profile="${CLAUDE_CONFIG_DIR#"$HOME"/.claude-profiles/}"; profile="${profile%%/*}" ;;
+esac
+
 tmp="$(mktemp "$state_dir/.sessions.XXXXXX")"
-if jq --argjson in "$input" --arg agent "$agent" --arg pwd "$PWD" --argjson now "$(date +%s)" '
+if jq --argjson in "$input" --arg agent "$agent" --arg profile "$profile" --arg pwd "$PWD" --argjson now "$(date +%s)" '
     ($in.session_id // $in.conversation_id // "") as $id
     | ($in.cwd // $in.workspace_roots[0]? // $pwd) as $cwd
     | if $id == "" then .
@@ -39,7 +45,8 @@ if jq --argjson in "$input" --arg agent "$agent" --arg pwd "$PWD" --argjson now 
         (map(select(.agent == $agent and .id == $id)) | .[0]) as $old
         | map(select((.agent == $agent and .id == $id) | not))
           + [{agent: $agent, id: $id, cwd: $cwd,
-              first_seen: ($old.first_seen // $now), last_seen: $now}]
+              first_seen: ($old.first_seen // $now), last_seen: $now}
+             + if $agent == "claude" then {profile: $profile} else {} end]
       end
   ' "$file" >"$tmp" 2>/dev/null; then
   mv "$tmp" "$file"
